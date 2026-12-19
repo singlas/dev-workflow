@@ -224,6 +224,9 @@ everything above (interactive `/loop`, the cron/launchd timer, the one-shot
 container) stays exactly as documented; fold a project into the orchestrator
 and decommission ONLY that project's individual timer.
 
+To check a running box, use `scripts/nt-health.py`. It is read-only. The
+*Health check* section of `orchestrator/README.md` explains the report.
+
 ## The group-chat grammar
 
 | You type in Telegram | What happens |
