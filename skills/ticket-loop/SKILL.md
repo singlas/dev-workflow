@@ -957,6 +957,13 @@ off) and the sweep simply waits for the next one — dead simple, no catch-up.
 
 ## Pass outcome line (read by the orchestrator)
 
+**An idle pass ends here, cheaply.** When the pass found nothing to do — no
+message drained, no ticket picked, no PR needing a revision or a heal — write
+the outcome line and stop. Do not re-measure the board a second time to prove it
+is unchanged, audit your own pass, or write notes, lessons or rules for the next
+pass: an idle pass has nothing to hand over, and the next pass reads the board
+itself. A pass that did nothing should cost a handful of tool calls.
+
 **Last act of EVERY pass — even a fully idle one, and also under `--dry-run` /
 `--report`:** write a one-line JSON summary to
 `$TICKET_LOOP_STATE_DIR/outcome.json` (the runner exports
