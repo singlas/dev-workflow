@@ -212,6 +212,34 @@ a roster entry for a missing work tree blocks startup), and run `config`.
 Back up / re-seed `.local` from the box with
 `scp <host>:dev-workflow/.local/*.env .local/`.
 
+## Health check (`scripts/nt-health.py`)
+
+Run it after every deploy, and when the box behaves oddly:
+
+    scripts/nt-health.py                 # report; exit 0 clear, 1 warnings, 2 failures, 3 unreachable
+    scripts/nt-health.py --save out.json # also keep the raw data
+    scripts/nt-health.py --from-file out.json
+
+It makes three read-only `ssh` calls (container status, a collector inside the
+container, the orchestrator log). It changes nothing and never opens an env file.
+`HOST`, `CONTAINER` and `ROOT` default to the nt deployment.
+
+The script checks these things:
+
+- The container runs, and the box's framework version matches this checkout.
+- The image holds every runner script.
+- Per tenant, for the last 24 hours: pass count, median turns, context tokens
+  per turn, estimated cost against the week before.
+- Claude limit hits, and passes that fail instantly, with the error text.
+- The unchanged-work skip: how many passes it skipped, whether a fingerprint is
+  stored, and any `work-fingerprint` failure in the log.
+- Open questions per tenant, auto-memory files, error streaks, parked tenants,
+  free disk.
+
+A skip needs two cycles after a restart: the first pass is a forced full pass
+that stores the fingerprint. Wait about 40 minutes after a deploy before you
+read the skip lines.
+
 ## Deployment runbook (docker — field-tested on nt, 2026-07-12)
 
 Everything below can be staged while any existing single-project scheduler
