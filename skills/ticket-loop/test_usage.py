@@ -304,11 +304,20 @@ class Alerts(unittest.TestCase):
 
     def test_instant_failures_recorded_as_limit_are_not_counted_twice(self):
         got = self._alerts([_fail(limit=True, kind="session", reset="resets 2pm")] * 6)
-        self.assertEqual(got, ["⚠️ x: 6 passes hit a Claude session limit — resets 2pm (healthy is 0)"])
+        self.assertEqual(got, ["⚠️ x: 6 passes hit a Claude session limit — resets 2pm"])
 
+
+    def test_limit_reset_hint_is_cleaned(self):
+        # Real old records: stray text after a backtick, or the bare word "reset".
+        junk = "resets 5:30pm (Asia/Kolkata)` — so 11-18 and 11-19 got no digest a"
+        for reset, want in ((junk, " — resets 5:30pm (Asia/Kolkata)"), ("reset", ""), (None, "")):
+            recs = {"x": [{"ts": "2026-12-18T10:00:00", "rc": 1, "limit": True,
+                           "kind": "session", "reset": reset, "num_turns": 1}]}
+            got = ur.alerts(recs, "2026-12-18")
+            self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude session limit" + want])
     def test_limit_hit_fires_on_one(self):
         got = self._alerts([_pass(), _fail(limit=True)])
-        self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude usage limit (healthy is 0)"])
+        self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude usage limit"])
 
     def test_env_override(self):
         recs = [_pass(hour=h) for h in range(5)]
@@ -343,7 +352,7 @@ class Alerts(unittest.TestCase):
             {"ts": f"{DAY}T04:00:00", "limit": True, "kind": None, "reset": None},
         ]
         got = ur.alerts({"x": recs, "y": "not a list", "z": None}, DAY, env={})
-        self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude usage limit (healthy is 0)"])
+        self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude usage limit"])
         self.assertEqual(ur.alerts({"x": recs}, "not-a-date", env={}), [])
 
     def test_main_end_to_end(self):
