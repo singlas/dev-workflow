@@ -227,11 +227,12 @@ def check(data):
                 errors.append("agent.manager must be a boolean (true/false)")
             # agent.stale_pr_days (optional) — after this many days with no
             # activity an open agent PR is labeled `stale` and its local branch
-            # copy is dropped (sweep-worktrees.sh). Absent = the rule is off.
+            # copy is dropped (sweep-worktrees.sh). Absent = 14. 0 = the rule is off.
             if "stale_pr_days" in agent:
                 sd = agent.get("stale_pr_days")
-                if not _is_int(sd) or sd < 1:
-                    errors.append("agent.stale_pr_days must be an integer >= 1 when set")
+                if not _is_int(sd) or sd < 0:
+                    errors.append("agent.stale_pr_days must be an integer >= 0 when set "
+                                  "(0 turns the rule off)")
 
     # repos (optional) — the parent-orchestration child map (one product, many
     # repos under one team/group). A list of mappings, each with a non-empty

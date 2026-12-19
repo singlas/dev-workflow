@@ -191,10 +191,17 @@ has_branch "$D/clone" "agent/fresh"    || fail "D: local branch of fresh PR wron
 has_branch "$D/clone" "agent/ahead"    || fail "D: local branch differing from the PR head was deleted (unpushed work lost)"
 has_branch "$D/clone" "feature-x"      || fail "D: non-loop branch wrongly deleted"
 
-# E: key absent → the rule is off; nothing is labeled, nothing extra deleted.
+# E: key absent → the 14-day default applies, same result as D.
 E="$TMP/E"; stale_fixture "$E" ''; run_stale "$E"
-[ -s "$E/gh.log" ]                     && fail "E: PRs touched although agent.stale_pr_days is unset"
-has_branch "$E/clone" "agent/unmerged" || fail "E: branch deleted although the rule is off"
+grep -qx "pr edit 11" "$E/gh.log"      || fail "E: default limit not applied when agent.stale_pr_days is absent"
+grep -q "limit 14d" "$E/sweep.log"     || fail "E: default is not 14 days"
+has_branch "$E/clone" "agent/unmerged" && fail "E: local copy kept although the default limit was passed"
+grep -q " 12$" "$E/gh.log"             && fail "E: fresh PR #12 was touched"
+
+# H: stale_pr_days: 0 → the rule is off; nothing is labeled, nothing extra deleted.
+H="$TMP/H"; stale_fixture "$H" 'agent:\n  stale_pr_days: 0\n'; run_stale "$H"
+[ -s "$H/gh.log" ]                     && fail "H: PRs touched although agent.stale_pr_days is 0"
+has_branch "$H/clone" "agent/unmerged" || fail "H: branch deleted although the rule is off"
 
 # F: dry-run → reports, changes nothing.
 F="$TMP/F"; stale_fixture "$F" 'agent:\n  stale_pr_days: 14\n'; SWEEP_DRYRUN=1 run_stale "$F"
@@ -208,10 +215,10 @@ grep -q " 11$" "$G/gh.log"             && fail "G: PR #11 marked before the limi
 has_branch "$G/clone" "agent/unmerged" || fail "G: branch deleted before the limit"
 
 if [ "$FAILED" = 0 ]; then
-  echo "PASS — sweep A (ancestry+squash+worktrees+orphan), B (NO_SWEEP no-op), C (gh-fail degrade), D-G (stale agent PRs)"
+  echo "PASS — sweep A (ancestry+squash+worktrees+orphan), B (NO_SWEEP no-op), C (gh-fail degrade), D-H (stale agent PRs)"
 else
   echo "--- A.log ---"; cat "$TMP/A.log"
   echo "--- C.log ---"; cat "$TMP/C.log"
-  for _d in D E F G; do echo "--- $_d sweep.log ---"; cat "$TMP/$_d/sweep.log" 2>/dev/null; echo "--- $_d gh.log ---"; cat "$TMP/$_d/gh.log" 2>/dev/null; done
+  for _d in D E F G H; do echo "--- $_d sweep.log ---"; cat "$TMP/$_d/sweep.log" 2>/dev/null; echo "--- $_d gh.log ---"; cat "$TMP/$_d/gh.log" 2>/dev/null; done
   exit 1
 fi

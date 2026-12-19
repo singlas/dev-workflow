@@ -620,8 +620,8 @@ when there are review comments newer than the branch's last commit, a
   Never turn your own orphan into a human's close-or-merge decision; never close
   a PR a human authored.
 - **Stale PRs are not yours to babysit.** A PR carrying the `stale` label was
-  marked by the pre-pass sweep (`agent.stale_pr_days`: no activity for that many
-  days) and its local branch copy is gone. Skip it in checks **b** and **c** — no
+  marked by the pre-pass sweep (`agent.stale_pr_days`, default 14: no activity for
+  that many days) and its local branch copy is gone. Skip it in checks **b** and **c** — no
   revision, no conflict heal, no CI fix. Check **a** still applies: if it merges,
   close the ticket. The one way back: a human removed the label, or left a review
   or comment AFTER the stale notice — then remove the label

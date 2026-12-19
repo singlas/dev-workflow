@@ -78,8 +78,9 @@ the loop runs headless on a schedule even when no session is open:
   touches only loop-owned worktrees/branches, never a human's or the base/prod
   branch; `TICKET_LOOP_NO_SWEEP=1` disables it. Also callable by hand:
   `sweep-worktrees.sh <repo-dir>`.
-  With `agent.stale_pr_days: <N>` set in the repo's `dev-workflow.yml`, the sweep
-  also retires idle agent PRs: an open agent PR with no activity for N days gets
+  The sweep also retires idle agent PRs (`agent.stale_pr_days: <N>` in the repo's
+  `dev-workflow.yml`; 14 when absent, `0` to turn it off): an open agent PR with
+  no activity for N days gets
   the `stale` label and one comment, and the local copy of its branch is deleted
   (only when GitHub holds the same commit). The loop then stops watching it. The
   PR and its GitHub branch are never closed or deleted; removing the label brings

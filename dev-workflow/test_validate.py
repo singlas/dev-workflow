@@ -125,9 +125,10 @@ class ValidateTests(unittest.TestCase):
 
     def test_agent_stale_pr_days(self):
         cfg = copy.deepcopy(MINIMAL)
-        cfg["agent"] = {"stale_pr_days": 14}
-        self.assertEqual(_errors_for(cfg), [])
-        for bad in (0, -3, "14", True, 1.5):
+        for ok in (14, 1, 0):                       # 0 = the rule is off
+            cfg["agent"] = {"stale_pr_days": ok}
+            self.assertEqual(_errors_for(cfg), [], ok)
+        for bad in (-3, "14", True, 1.5):
             cfg["agent"] = {"stale_pr_days": bad}
             errors = _errors_for(cfg)
             self.assertTrue(any("agent.stale_pr_days" in e for e in errors), (bad, errors))

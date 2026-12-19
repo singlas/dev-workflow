@@ -22,9 +22,9 @@
 #      always have a PR). `worktree-agent-*` harness branches never get PRs, so they
 #      get ancestry-only. No gh / no network / query error → skip the fallback,
 #      never guess. Never touch the checked-out branch, base, prod, or main/master/dev.
-#   4. Stale agent PRs — only when the repo sets `agent.stale_pr_days: <N>`. An OPEN
-#      agent PR (head `agent/*`, or a title ending ` [agent]`) with no activity for
-#      N days gets the `stale` label and ONE comment saying so. For every PR that
+#   4. Stale agent PRs — `agent.stale_pr_days: <N>` in the repo's config, DEFAULT 14
+#      when the key is absent; `0` turns the step off. An OPEN agent PR (head
+#      `agent/*`, or a title ending ` [agent]`) with no activity for N days gets the `stale` label and ONE comment saying so. For every PR that
 #      carries the label, the local `agent/*` branch is deleted — but only when its
 #      tip is exactly the PR's head commit on GitHub, so nothing unpushed is lost.
 #      The PR and its remote branch are never closed or deleted here. No gh / no
@@ -184,11 +184,12 @@ sweep_repo() {
   done
   echo "  branches: deleted $swept merged loop-owned."
 
-  # 4. Stale agent PRs (opt-in per repo).
+  # 4. Stale agent PRs (on by default; agent.stale_pr_days: 0 opts a repo out).
   sweep_stale_prs "$repo" "$base" "$prod" "$current"
 }
 
 STALE_LABEL="stale"
+STALE_DEFAULT_DAYS=14      # used when agent.stale_pr_days is absent
 
 # One line per OPEN agent PR: <number> TAB <head branch> TAB <head sha> TAB
 # <labeled 0|1> TAB <whole days since updatedAt>. Empty on any failure.
@@ -221,8 +222,11 @@ for pr in prs:
 
 sweep_stale_prs() {  # $1 repo, $2 base, $3 prod, $4 current branch
   local repo="$1" base="$2" prod="$3" current="$4" days
-  days="$(cfg "$repo" agent.stale_pr_days "" || true)"
-  case "$days" in ''|*[!0-9]*|0) return 0 ;; esac     # unset / not a positive integer → off
+  days="$(cfg "$repo" agent.stale_pr_days "$STALE_DEFAULT_DAYS" || true)"
+  case "$days" in
+    0) return 0 ;;                                    # explicit opt-out
+    ''|*[!0-9]*) days="$STALE_DEFAULT_DAYS" ;;        # unreadable value → the default, never a guess
+  esac
 
   local rows
   if ! rows="$(open_agent_prs "$repo")"; then
