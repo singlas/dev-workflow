@@ -93,7 +93,7 @@ COPY skills/ticket-loop/cron-run.sh \
      skills/ticket-loop/orchestrator/orchestrator.sh \
      skills/ticket-loop/orchestrator/orch.py \
      /opt/dev-workflow/bin/
-COPY dev-workflow/dw-config.py dev-workflow/queue-count.py /opt/dev-workflow/bin/
+COPY dev-workflow/dw-config.py dev-workflow/queue-count.py dev-workflow/work-fingerprint.py /opt/dev-workflow/bin/
 # The plugin (for --plugin-dir): a copy of the plugin manifest + all skills.
 COPY .claude-plugin/ /opt/dev-workflow/plugin/.claude-plugin/
 COPY skills/ /opt/dev-workflow/plugin/skills/

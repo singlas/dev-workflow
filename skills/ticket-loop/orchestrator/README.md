@@ -34,7 +34,11 @@ pre-check (adaptive)    → queue-count.py (Linear depth) + telegram.py peek
                           (read-only) — both idle? back off. Open questions are
                           NOT a signal: an answer IS a pending message the peek
                           sees, so an unanswered question costs zero passes
-                          (the 8h forced-full pass is the drift backstop)
+                          (the 8h forced-full pass is the drift backstop).
+                          Queue not empty, but the last pass did nothing and
+                          work-fingerprint.py says nothing moved since? skip
+                          (peek still runs) — a ticket parked on an open PR no
+                          longer buys a full pass on every tick
 orch.py pass-start      → crash write-ahead
 run-pass.sh (timeout,   → the unchanged per-pass runner, child env scoped to
   process-group kill)     ONLY this project's DW_ENV_FILE/WORK_TREE/STATE_DIR
@@ -51,6 +55,26 @@ answer faster); **error** counts a streak and escalates at 3; a crash-looping
 project is parked for 12h after 3 consecutive crashes. A forced full pass runs
 every 8h per project regardless of pre-check, so pre-check drift can never
 silently starve a board.
+
+**Unchanged work is skipped.** A non-empty queue used to mean "run a pass". A
+ticket whose PR waits on a human review stays in a queue state, so one such
+ticket turned every tick of the ladder into a full pass that found nothing.
+After a **dry** or **waiting** pass the orchestrator now stores a fingerprint of
+the pending work (`<state_dir>/noop-fingerprint`, from `work-fingerprint.py`):
+each actionable ticket with its `updatedAt`, and each open agent PR — in the
+repo and in every `repos:` child — with its head commit, `updatedAt`, review
+decision, mergeability and check results. While the next pre-check computes the
+same fingerprint and no message is pending, the pass is skipped as
+`precheck-idle`. It costs one Linear query and one `gh pr list` per repo, and no
+model tokens.
+
+- The fingerprint is taken **after** the pass, so the pass's own comments are
+  part of the baseline. A change that lands while a no-op pass is still running
+  can be missed; the forced full pass picks it up within `force_full_every`.
+- It only ever removes passes. If the fingerprint cannot be computed (no `gh`,
+  no token, a network error, a missing child clone), the pass runs.
+- A productive, failed or lock-skipped pass clears the fingerprint.
+- `ORCH_UNCHANGED_SKIP=0` turns it off.
 
 ## Telegram ingress — intake is not the pass
 

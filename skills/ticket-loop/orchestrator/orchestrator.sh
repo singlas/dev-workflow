@@ -24,6 +24,8 @@
 #                            explicit environment still wins over the file
 #   ORCH_RUN_PASS            per-pass runner override (tests; default sibling run-pass.sh)
 #   ORCH_MAX_TURNS           exit after N turns   (tests; default: run forever)
+#   ORCH_UNCHANGED_SKIP=0    always run a pass when the queue is not empty, even
+#                            if nothing changed since the last no-op pass
 #   ORCH_TELEGRAM_BOT_TOKEN / ORCH_TELEGRAM_CHAT_ID   optional ops alert channel
 #   DEFAULT_TELEGRAM_BOT_TOKEN   fallback bot for projects whose env file has no
 #                            TELEGRAM_BOT_TOKEN of its own — those run telegram.py
@@ -58,8 +60,11 @@ find_sibling() {
 }
 ORCH_PY="$HERE/orch.py"
 RUN_PASS="${ORCH_RUN_PASS:-$(find_sibling run-pass.sh || true)}"
-TELEGRAM="$(find_sibling telegram.py || true)"
-QUEUE_COUNT="$(find_sibling queue-count.py || true)"
+# ORCH_TELEGRAM_PY / ORCH_QUEUE_COUNT / ORCH_WORK_FP are test seams (stubs for
+# the offline smoke test); unset, the real siblings are used.
+TELEGRAM="${ORCH_TELEGRAM_PY:-$(find_sibling telegram.py || true)}"
+QUEUE_COUNT="${ORCH_QUEUE_COUNT:-$(find_sibling queue-count.py || true)}"
+WORK_FP="${ORCH_WORK_FP:-$(find_sibling work-fingerprint.py || true)}"
 LOCK_SH="$(find_sibling loop-lock.sh || true)"
 ROLLUP_PY="$(find_sibling usage-rollup.py || true)"
 
@@ -286,6 +291,16 @@ stop_ingress() {
 }
 trap stop_ingress EXIT
 
+# Fingerprint of a project's pending work (tickets + open agent PRs), token-free.
+# Prints the digest, or NOTHING when it cannot be computed — and "cannot tell"
+# always means "run the pass". $1 env_file, $2 work_tree.
+work_fp() {
+  [ "${ORCH_UNCHANGED_SKIP:-1}" = 1 ] && [ -n "$WORK_FP" ] || return 0
+  ( set -a; . "$1"; set +a
+    cd "$2" && python3 "$WORK_FP" --config "$2/dev-workflow.yml" ) 2>/dev/null \
+    | head -1 | tr -cd 'a-f0-9'
+}
+
 TURN=0
 while :; do
   TURN=$((TURN + 1))
@@ -375,7 +390,7 @@ while :; do
     # to learn nothing (the 8h forced-full pass remains the drift backstop).
     # queue-count failures FAIL OPEN (run the pass — it is the source of truth,
     # and a real outage then surfaces as a loud error class, not a silent skip).
-    SIGNAL=0 WHY="no work signal"
+    SIGNAL=0 WHY="no work signal" UNCHANGED=0
     QC="$( ( set -a; . "$ENV_FILE"; set +a
              python3 "$QUEUE_COUNT" --config "$WORK_TREE/dev-workflow.yml" ) 2>&1 )"
     case "$QC" in
@@ -383,6 +398,18 @@ while :; do
       ''|*[!0-9]*) SIGNAL=1; WHY="queue-count failed, failing open: ${QC:0:120}" ;;
       *)           SIGNAL=1; WHY="queue depth $QC" ;;
     esac
+    # A non-empty queue is not by itself news. A ticket whose PR waits on a
+    # human review stays queued for days, and every tick would be a full pass
+    # that finds nothing. If the LAST pass did nothing (dry / waiting) and the
+    # work looks exactly as that pass left it, another pass will do nothing
+    # either — skip it. Unread messages are still checked below, and the forced
+    # full pass (force_full_every) stays the backstop for anything this misses.
+    if [ "$SIGNAL" = 1 ] && [ "$WHY" = "queue depth $QC" ] && [ -s "$STATE_DIR/noop-fingerprint" ]; then
+      FP_NOW="$(work_fp "$ENV_FILE" "$WORK_TREE")"
+      if [ -n "$FP_NOW" ] && [ "$FP_NOW" = "$(cat "$STATE_DIR/noop-fingerprint" 2>/dev/null)" ]; then
+        SIGNAL=0 UNCHANGED=1
+      fi
+    fi
     if [ "$SIGNAL" = 0 ] && [ -n "$TELEGRAM" ]; then
       PK="$( ( set -a; . "$ENV_FILE"; set +a
                tg_fallback
@@ -396,7 +423,11 @@ while :; do
       esac
     fi
     if [ "$SIGNAL" = 0 ]; then
-      log "pre-check $PROJECT: idle (queue 0, no pending messages) — skipping pass"
+      if [ "$UNCHANGED" = 1 ]; then
+        log "pre-check $PROJECT: queue depth $QC but unchanged since the last no-op pass, no pending messages — skipping pass"
+      else
+        log "pre-check $PROJECT: idle (queue 0, no pending messages) — skipping pass"
+      fi
       record precheck-idle
       continue
     fi
@@ -458,6 +489,15 @@ while :; do
   if [ "$CLASS" = skipped-lock ] && [ "$WAKE_KIND" = inbox ]; then
     echo inbox > "$RUN_NOW_DIR/$PROJECT"     # the runner yielded: the wake is still owed
     log "wake $PROJECT: re-signalled (runner yielded the lock)"
+  fi
+  # Remember what the work looked like AFTER a pass that did nothing, so the
+  # next pre-check can tell "still exactly that" from "something moved". Taken
+  # post-pass on purpose: the pass's own comments are then part of the baseline.
+  # Any other outcome (progress, error, lock) clears it — never skip on those.
+  rm -f "$STATE_DIR/noop-fingerprint"
+  if [ "$CLASS" = dry ] || [ "$CLASS" = waiting ]; then
+    FP_DONE="$(work_fp "$ENV_FILE" "$WORK_TREE")"
+    [ -n "$FP_DONE" ] && { mkdir -p "$STATE_DIR"; echo "$FP_DONE" > "$STATE_DIR/noop-fingerprint"; }
   fi
   record "$CLASS"
 done
