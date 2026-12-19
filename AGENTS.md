@@ -23,6 +23,7 @@ dev-workflow/
 │   ├── validate.py          # schema + tighten-only validator (PyYAML)
 │   ├── dw-config.py          # dotted-path config reader for shell callers
 │   ├── queue-count.py       # Linear queue-depth pre-check (queue_count verb)
+│   ├── work-fingerprint.py  # token-free digest of pending work (tickets + open agent PRs)
 │   ├── test_validate.py     # unittest for validate.py
 │   └── tracker-adapters.md  # canonical verbs → provider mapping (Linear impl)
 ├── skills/                  # Claude Code plugin skills — setup, worktree, standup, cleanup, release, ticket-loop
@@ -142,6 +143,7 @@ Run each file directly:
 - `python3 dev-workflow/test_validate.py`
 - `python3 dev-workflow/test_queue_count.py`
 - `python3 dev-workflow/test_dw_board.py`
+- `python3 dev-workflow/test_work_fingerprint.py`
 - `python3 skills/ticket-loop/orchestrator/test_orch.py`
 - `bash skills/test_root_ladder.sh`
 - `bash skills/test_harness_guard.sh`

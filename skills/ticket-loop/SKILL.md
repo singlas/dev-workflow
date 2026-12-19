@@ -619,6 +619,14 @@ when there are review comments newer than the branch's last commit, a
   `gh pr close <num> --comment "superseded by …"` plus one line in the group.
   Never turn your own orphan into a human's close-or-merge decision; never close
   a PR a human authored.
+- **Stale PRs are not yours to babysit.** A PR carrying the `stale` label was
+  marked by the pre-pass sweep (`agent.stale_pr_days`, default 14: no activity for
+  that many days) and its local branch copy is gone. Skip it in checks **b** and **c** — no
+  revision, no conflict heal, no CI fix. Check **a** still applies: if it merges,
+  close the ticket. The one way back: a human removed the label, or left a review
+  or comment AFTER the stale notice — then remove the label
+  (`gh pr edit <num> --remove-label stale`), fetch the branch again, and treat it
+  as any open agent PR. Never close a stale PR for being stale.
 - **Red ≠ blocked.** Before saying a PR is "blocked" or "needs a human" over a red
   check, read `gh pr view <num> --json mergeStateStatus,statusCheckRollup` and say
   what the state actually is: `CLEAN`/`UNSTABLE` = mergeable (a red on a
@@ -956,6 +964,13 @@ off) and the sweep simply waits for the next one — dead simple, no catch-up.
   Both halves empty ⇒ omit the section.
 
 ## Pass outcome line (read by the orchestrator)
+
+**An idle pass ends here, cheaply.** When the pass found nothing to do — no
+message drained, no ticket picked, no PR needing a revision or a heal — write
+the outcome line and stop. Do not re-measure the board a second time to prove it
+is unchanged, audit your own pass, or write notes, lessons or rules for the next
+pass: an idle pass has nothing to hand over, and the next pass reads the board
+itself. A pass that did nothing should cost a handful of tool calls.
 
 **Last act of EVERY pass — even a fully idle one, and also under `--dry-run` /
 `--report`:** write a one-line JSON summary to

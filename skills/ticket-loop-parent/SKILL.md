@@ -494,7 +494,10 @@ tickets, sweep **this pass's child only** (run the sweep from its clone so
 Agent PRs are identified exactly as the single-repo loop does: **head branch
 `agent/*` OR title ending ` [agent]`** (either marker — a child's own frozen
 `/ticket-loop` opens `agent/<key>` branches too, and those must be swept).
-The three checks are the single-repo loop's step 2, in its order:
+The three checks are the single-repo loop's step 2, in its order. A PR carrying
+the `stale` label (set by the pre-pass sweep, `agent.stale_pr_days` in the
+child's config) is skipped in **b** and **c**, exactly as the single-repo loop's
+"Stale PRs are not yours to babysit" rule says; **a** still applies to it:
 
 - **a. Merged → close the ticket**: for each merged agent PR whose ticket
   isn't already **done**/canceled: `move` to **done**, `comment`
@@ -680,6 +683,13 @@ queue label counts as Intake, never as Queued):
   NEVER feed control flow.
 
 ### 9. Pass outcome line — the LAST act of every pass
+
+**An idle pass ends here, cheaply.** When the CENTRAL part drained nothing and
+no child had work, write the outcome line and stop. Do not re-measure the board
+a second time to prove it is unchanged, audit your own pass, or write notes,
+lessons or rules for the next pass: an idle pass has nothing to hand over, and
+the next pass reads the board itself. A pass that did nothing should cost a
+handful of tool calls, not dozens of turns.
 
 Write the one-line JSON summary to **the PARENT's**
 `$TICKET_LOOP_STATE_DIR/outcome.json` — even on a fully idle pass, and under

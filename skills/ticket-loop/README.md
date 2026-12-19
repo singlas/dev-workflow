@@ -78,6 +78,13 @@ the loop runs headless on a schedule even when no session is open:
   touches only loop-owned worktrees/branches, never a human's or the base/prod
   branch; `TICKET_LOOP_NO_SWEEP=1` disables it. Also callable by hand:
   `sweep-worktrees.sh <repo-dir>`.
+  The sweep also retires idle agent PRs (`agent.stale_pr_days: <N>` in the repo's
+  `dev-workflow.yml`; 14 when absent, `0` to turn it off): an open agent PR with
+  no activity for N days gets
+  the `stale` label and one comment, and the local copy of its branch is deleted
+  (only when GitHub holds the same commit). The loop then stops watching it. The
+  PR and its GitHub branch are never closed or deleted; removing the label brings
+  it back. A `--dry-run` pass only reports what it would mark.
 - `install-cron.sh` — `TICKET_LOOP_WORKTREE=/path/to/worktree install-cron.sh`
   loads a LaunchAgent that runs a pass every 30 min, 09:00–20:00 local; the daily
   digest rides the first pass of each day. `--refresh` pulls the worktree up to
