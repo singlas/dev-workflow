@@ -37,8 +37,11 @@ import sys
 # real wordings rather than one brittle literal.
 LIMIT_RE = re.compile(
     r"(?i)("
-    r"hit your (?:usage|session) limit"
-    r"|(?:session|usage|rate) limit(?:\s+(?:reached|exceeded))?"
+    # Real 2026-12 wording, which the list below used to miss for whole days:
+    # "You've hit your weekly limit · resets 5:30pm (Asia/Kolkata)". Any
+    # "hit your <word> limit" is a plan limit, whatever the window is called.
+    r"hit your \w+ limit"
+    r"|(?:session|usage|rate|weekly) limit(?:\s+(?:reached|exceeded))?"
     r"|limit(?:\s+will)?\s+reset"
     r"|limit resets"
     r")"

@@ -70,6 +70,18 @@ class DetectLimit(unittest.TestCase):
         self.assertEqual(kind, "session")
         self.assertIn("14:00", reset)
 
+    def test_real_weekly_limit_wording(self):
+        # Seen on the box 2026-12-17/18: recorded as limit=false for two days.
+        hit, kind, reset = up.detect_limit(
+            "You've hit your weekly limit · resets 5:30pm (Asia/Kolkata)")
+        self.assertTrue(hit)
+        self.assertEqual(kind, "session")           # resets on its own, unlike a spend cap
+        self.assertIn("5:30pm", reset)
+        hit, _, reset = up.detect_limit(
+            "You've hit your weekly limit · resets Dec 18, 5:30pm (Asia/Kolkata)")
+        self.assertTrue(hit)
+        self.assertIn("Dec 18", reset)
+
     def test_normal_output_is_not_a_limit(self):
         hit, kind, reset = up.detect_limit("Pass complete. Opened PR #12. All green.")
         self.assertFalse(hit)
