@@ -116,6 +116,34 @@ class BuildRecord(unittest.TestCase):
         self.assertNotIn("kind", rec)
 
 
+class ErrorText(unittest.TestCase):
+    def test_empty_on_success(self):
+        self.assertEqual(up.error_text(0, "all good", "{}", "noise"), "")
+
+    def test_prefers_envelope_result(self):
+        # A failed pass can still print a JSON envelope: its `.result` is the cause.
+        self.assertEqual(up.error_text(1, "You've hit your weekly limit", '{"result": "x"}', ""),
+                         "You've hit your weekly limit")
+
+    def test_falls_back_to_stderr_then_stdout(self):
+        self.assertEqual(up.error_text(1, "", "", "boom\n  on stderr\n"), "boom on stderr")
+        # non-JSON stdout: parse_result returns the raw text AS the result
+        self.assertEqual(up.error_text(1, "plain failure", "plain failure", ""), "plain failure")
+
+    def test_truncated_and_masked(self):
+        got = up.error_text(1, "", "", "bad key sk-ant-abc123DEF_456 " + "x" * 500)
+        self.assertEqual(len(got), up.ERROR_MAX)
+        self.assertIn("[redacted]", got)
+        self.assertNotIn("abc123", got)
+
+    def test_recorded_only_when_present(self):
+        usage = {k: None for k in ("input_tokens", "output_tokens", "cache_read",
+                                   "cache_creation", "num_turns", "duration_ms", "total_cost_usd")}
+        self.assertNotIn("error", up.build_record("t", 0, usage, False, "", "2026-12-19T10:00:00"))
+        rec = up.build_record("t", 1, usage, False, "", "2026-12-19T10:00:00", error="nope")
+        self.assertEqual(rec["error"], "nope")
+
+
 class Rollup(unittest.TestCase):
     def _recs(self, n, date, ins, limit=False):
         return [{"ts": f"{date}T0{i}:00:00", "tenant": "x",

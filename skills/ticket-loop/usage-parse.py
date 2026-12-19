@@ -19,7 +19,9 @@ Writes:
   RESULTFILE   the human summary (`.result`, else raw stdout) for the cron log
   usage.jsonl  one appended record:
     {ts, tenant, input_tokens, output_tokens, cache_read, cache_creation,
-     num_turns, duration_ms, total_cost_usd, rc, limit, kind, reset}
+     num_turns, duration_ms, total_cost_usd, rc, limit, kind, reset, error}
+  `error` is set only on a failed pass (rc != 0): the first 200 characters of what
+  the CLI said, so a failure this file does not recognise can still be diagnosed.
 Prints ONE tab-separated control line for the shell:
   limit=<0|1>\treset=<str>\tparsed=<0|1>\tkind=<session|spend|->
 """
@@ -99,12 +101,37 @@ def detect_limit(raw_text):
     return True, "session", reset
 
 
-def build_record(tenant, rc, usage, limit, reset, now_iso, kind=""):
+ERROR_MAX = 200
+# Anything that looks like a credential is masked before the text is stored.
+_SECRET_RE = re.compile(r"(?i)\b(sk-ant-|lin_api_|gh[pousr]_|github_pat_|xox[abp]-)[A-Za-z0-9_\-]+"
+                        r"|\b\d{6,}:[A-Za-z0-9_\-]{30,}")
+
+
+def error_text(rc, result, out_text, err_text):
+    """What a FAILED pass said, for the usage record: the envelope's `.result`
+    when there is one, else stderr, else raw stdout. Collapsed to one line, masked,
+    cut to ERROR_MAX. Empty for a pass that exited 0.
+
+    Why: a pass that dies in under a second still writes a record, but with zero
+    tokens and limit=false it says nothing about the cause. Whole days of such
+    records (2026-12) could not be explained from usage.jsonl alone."""
+    if not rc:
+        return ""
+    for text in (result if result != out_text else "", err_text, out_text):
+        line = " ".join((text or "").split())
+        if line:
+            return _SECRET_RE.sub("[redacted]", line)[:ERROR_MAX]
+    return ""
+
+
+def build_record(tenant, rc, usage, limit, reset, now_iso, kind="", error=""):
     rec = {"ts": now_iso, "tenant": tenant, "rc": rc, "limit": limit}
     if limit and kind:
         rec["kind"] = kind
     if reset:
         rec["reset"] = reset
+    if error:
+        rec["error"] = error
     for k in ("input_tokens", "output_tokens", "cache_read", "cache_creation",
               "num_turns", "duration_ms", "total_cost_usd"):
         rec[k] = usage.get(k)
@@ -139,7 +166,7 @@ def main(argv=None):
 
     now_iso = args.now or datetime.datetime.now().isoformat(timespec="seconds")
     rec = build_record(args.tenant, args.rc, usage, limit, reset, now_iso,
-                       kind=kind)
+                       kind=kind, error=error_text(args.rc, result, out_text, err_text))
     try:
         with open(args.usage_out, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
