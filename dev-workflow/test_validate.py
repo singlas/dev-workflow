@@ -123,6 +123,15 @@ class ValidateTests(unittest.TestCase):
         errors = _errors_for(cfg)
         self.assertTrue(any("repos must be a non-empty list" in e for e in errors), errors)
 
+    def test_agent_stale_pr_days(self):
+        cfg = copy.deepcopy(MINIMAL)
+        cfg["agent"] = {"stale_pr_days": 14}
+        self.assertEqual(_errors_for(cfg), [])
+        for bad in (0, -3, "14", True, 1.5):
+            cfg["agent"] = {"stale_pr_days": bad}
+            errors = _errors_for(cfg)
+            self.assertTrue(any("agent.stale_pr_days" in e for e in errors), (bad, errors))
+
     def test_agent_skill_with_colon_fails(self):
         cfg = copy.deepcopy(MINIMAL)
         cfg["agent"] = {"skill": "dev-workflow:ticket-loop-parent"}

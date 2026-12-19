@@ -176,7 +176,11 @@ else
     done
   fi
   log "sweep: ${SWEEP_DIRS[*]}"
-  if ! DW_ROOT="$DW_ROOT" bash "$SWEEP" "${SWEEP_DIRS[@]}" >>"$LOG" 2>&1; then
+  # SWEEP_DRYRUN: the stale-PR step labels and comments on GitHub — a dry-run
+  # pass must only report what it would do.
+  SWEEP_DRY=0
+  case " $* " in *" --dry-run "*) SWEEP_DRY=1 ;; esac
+  if ! DW_ROOT="$DW_ROOT" SWEEP_DRYRUN="$SWEEP_DRY" bash "$SWEEP" "${SWEEP_DIRS[@]}" >>"$LOG" 2>&1; then
     log "WARN: sweep-worktrees.sh failed"
   fi
 fi
