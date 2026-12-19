@@ -294,11 +294,22 @@ trap stop_ingress EXIT
 # Fingerprint of a project's pending work (tickets + open agent PRs), token-free.
 # Prints the digest, or NOTHING when it cannot be computed — and "cannot tell"
 # always means "run the pass". $1 env_file, $2 work_tree.
+# A failure is LOGGED (first 200 chars of what the tool said): a fingerprint
+# that silently never computes means the skip silently never fires.
 work_fp() {
-  [ "${ORCH_UNCHANGED_SKIP:-1}" = 1 ] && [ -n "$WORK_FP" ] || return 0
-  ( set -a; . "$1"; set +a
-    cd "$2" && python3 "$WORK_FP" --config "$2/dev-workflow.yml" ) 2>/dev/null \
-    | head -1 | tr -cd 'a-f0-9'
+  [ "${ORCH_UNCHANGED_SKIP:-1}" = 1 ] || return 0
+  if [ -z "$WORK_FP" ]; then
+    log "work-fingerprint: tool not found next to the orchestrator — unchanged-work skip is off" >&2
+    return 0
+  fi
+  local out err errf
+  errf="$(mktemp "${TMPDIR:-/tmp}/dw-fp-err.XXXXXX")"
+  out="$( ( set -a; . "$1"; set +a
+            cd "$2" && python3 "$WORK_FP" --config "$2/dev-workflow.yml" ) 2>"$errf" \
+          | head -1 | tr -cd 'a-f0-9' )"
+  err="$(tr '\n' ' ' < "$errf" 2>/dev/null)"; rm -f "$errf"
+  [ -n "$err" ] && log "work-fingerprint $(basename "$2"): ${err:0:200}" >&2
+  printf '%s' "$out"
 }
 
 TURN=0

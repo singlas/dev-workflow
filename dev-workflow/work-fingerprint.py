@@ -37,6 +37,11 @@ import sys
 from pathlib import Path
 
 PR_FIELDS = "number,title,headRefName,headRefOid,updatedAt,reviewDecision,mergeable,statusCheckRollup"
+# A fine-grained token without the Checks permission cannot read
+# statusCheckRollup, and gh then fails the WHOLE query. Such a runner cannot see
+# checks in a pass either, so the fingerprint drops that one field rather than
+# never being computable (which would silently disable the skip for that tenant).
+PR_FIELDS_NO_CHECKS = "number,title,headRefName,headRefOid,updatedAt,reviewDecision,mergeable"
 
 
 def _queue_count():
@@ -93,15 +98,26 @@ def repo_dirs(data, mod, config_path):
     return dirs
 
 
+def _gh_pr_list(directory, fields):
+    return subprocess.run(
+        ["gh", "pr", "list", "--state", "open", "--limit", "200", "--json", fields],
+        cwd=str(directory), capture_output=True, text=True, timeout=60)
+
+
 def open_prs(directory):
     """`gh pr list` for the repo checked out at `directory` (it reads the remote
-    from git). Exits non-zero on any failure."""
+    from git). Retries once without the checks field when the first query is
+    refused. Exits non-zero on any other failure."""
     if not directory.is_dir():
         sys.exit(f"error: repo dir missing: {directory}")
     try:
-        res = subprocess.run(
-            ["gh", "pr", "list", "--state", "open", "--limit", "200", "--json", PR_FIELDS],
-            cwd=str(directory), capture_output=True, text=True, timeout=60)
+        res = _gh_pr_list(directory, PR_FIELDS)
+        if res.returncode != 0:
+            first_err = res.stderr.strip()[:200]
+            res = _gh_pr_list(directory, PR_FIELDS_NO_CHECKS)
+            if res.returncode == 0:
+                print(f"note: checks left out of the fingerprint for {directory} "
+                      f"(gh refused them: {first_err})", file=sys.stderr)
     except (OSError, subprocess.TimeoutExpired) as exc:
         sys.exit(f"error: gh pr list failed in {directory}: {exc}")
     if res.returncode != 0:
