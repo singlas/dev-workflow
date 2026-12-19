@@ -43,6 +43,15 @@ board. Ticket **identifiers stay team-scoped** (all repos share the team's key
 prefix — the Project field, not the key, distinguishes the repo). Omit
 `tracker.project` and every verb is team-only, exactly as before.
 
+The board tool (`dw-board.py`) honours `tracker.project` too, with the same
+filter as `queue_count` (a case-sensitive match on the Project name, applied in
+the GraphQL query). `snapshot` lists only that Project. `prune` never reports or
+trashes an issue of another Project. `import` defaults a missing `project` to it
+and refuses an item that names a different one. A Project name that does not
+exist in the team is an error with a non-zero exit; a Project with no open issues
+writes empty views. For one run, `--project NAME` overrides the key and
+`--all-projects` forces team-wide.
+
 | Verb | Linear MCP call | Notes |
 |---|---|---|
 | `list_actionable` | `mcp__linear__list_issues` | Filter by `team = tracker.team`, `label = roles.queue.label`, `state ∈ roles.queue.states`, **and `project = tracker.project` when set**; then drop any issue carrying a `roles.exclude.labels` entry (filter client-side — combine as needed). |
