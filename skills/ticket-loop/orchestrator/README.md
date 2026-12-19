@@ -212,6 +212,103 @@ a roster entry for a missing work tree blocks startup), and run `config`.
 Back up / re-seed `.local` from the box with
 `scp <host>:dev-workflow/.local/*.env .local/`.
 
+## Daily usage summary (`usage-rollup.py`)
+
+Once a day, the first turn after midnight sends a usage summary to the ops
+channel. The summary covers the day that just ended. It reads every tenant's
+`usage.jsonl`, paused tenants included. It costs no model tokens.
+
+Alert lines come first, one per problem. Each line names the tenant, the
+number and the healthy value. The script alerts when a tenant:
+
+- Uses more than 120K context tokens per turn (median of real passes; healthy is about 50K).
+- Costs more than 2x its daily average of the 7 days before. The script skips this check when that average is $1 or less.
+- Runs more than 30 real passes.
+- Has 5 or more passes that failed without work and without a limit hit. The line quotes the most common error.
+- Hits a Claude limit.
+
+A real pass is one that ran a model. With no alert, the message is the plain
+summary. To change a threshold, set its `USAGE_ALERT_*` variable in `orch.env`
+(the list is at the top of `usage-rollup.py`). The cost is the CLI's estimate
+at API prices: use it to compare days, not as a bill.
+
+## Health check (`scripts/nt-health.py`)
+
+Run it after every deploy. Run it also when the box behaves oddly.
+
+    scripts/nt-health.py                  # print the report
+    scripts/nt-health.py --since 6h       # read a longer part of the orchestrator log
+    scripts/nt-health.py --save out.json  # also keep the raw data
+    scripts/nt-health.py --from-file out.json   # read saved data, no ssh
+
+The script runs on your laptop. It is not part of the runner image, so a new
+version needs no deploy. It makes three read-only `ssh` calls: the container
+status, a collector inside the container, and the orchestrator log. It changes
+nothing on the box. It never opens an env file. `HOST`, `CONTAINER` and `ROOT`
+default to the nt deployment.
+
+The exit code tells you the result:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | All clear. |
+| 1 | One warning or more. |
+| 2 | One failure or more. |
+| 3 | The script cannot reach the box. |
+
+### What the script checks
+
+- The container runs.
+- The framework version on the box is the version of this checkout.
+- The image holds every runner script.
+- The unchanged-work skip works: passes skipped, fingerprint stored, fingerprint errors in the log.
+- A tenant hit a Claude limit, or its passes fail instantly. The report quotes the error text.
+- A tenant has many open questions, an error streak, or is parked.
+- Passes wrote auto-memory files.
+- The disk is almost full.
+
+### How to read a tenant
+
+Each tenant has two lines of figures:
+
+    pubx-hq   24h: 36 passes, median 71 turns, 180K context/turn, est. $389.34 (prior week avg $373.90/day) | log window: 1 ran, 1 skipped unchanged, 0 idle
+    pubx-hq   since restart: 1 passes, median 35 turns, 45K context/turn, est. $1.73
+
+- The `24h` line includes passes from the image that ran before the last deploy.
+- The `since restart` line counts only the image that runs now. Use this line to judge a fix.
+- `context/turn` is the number of tokens the model reads again on each turn. About 50K is healthy.
+- `skipped unchanged` counts passes that the orchestrator did not run, because no ticket or agent PR changed.
+- The cost is the estimate of the Claude CLI at API prices. It is not the amount billed on a subscription.
+
+All times in the report are UTC.
+
+**The skip needs two cycles after a restart.** The first pass after a restart is
+a forced full pass. That pass stores the fingerprint. The report says "too soon
+to judge the skip" for the first 40 minutes.
+
+### What to do about a warning
+
+| Warning | Action |
+|---|---|
+| `context is NNNK tokens per turn` | Find what the pass loads each time. Look first at the auto-memory folder and the open questions. |
+| `passes that do nothing take a median of NN turns` | Read one idle pass transcript. The pass must stop soon after it finds no work. |
+| `no noop-fingerprint was stored` | Look in the orchestrator log for a `work-fingerprint` line. It gives the cause. |
+| `work fingerprint failing` | The skip is off for that tenant. The quoted line gives the cause. |
+| `NN open questions in state.json` | Send `prune questions` in the group of that tenant. |
+| `box runs X, this checkout is Y` | Run `scripts/deploy-nt.sh` to build the image again. |
+| `hit a Claude ... limit` | No action can lift the limit. The message gives the reset time when the CLI reported it. |
+| `auto-memory file(s)` larger than 50 KB | Passes must not write memory. Check that `TICKET_LOOP_AUTO_MEMORY` is not set to 1. |
+
+### Let an agent run the check
+
+An agent session cannot use `ssh` to the box when the user settings deny it.
+To let Claude Code run only this script, add this rule to the `permissions.allow`
+list in `.claude/settings.local.json` of your checkout:
+
+    "Bash(scripts/nt-health.py:*)"
+
+The rule allows the read-only script. It does not allow other `ssh` commands.
+
 ## Deployment runbook (docker — field-tested on nt, 2026-07-12)
 
 Everything below can be staged while any existing single-project scheduler

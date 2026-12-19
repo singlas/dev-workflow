@@ -36,7 +36,8 @@ dev-workflow/
 │   ├── README.md            # branch model, worktrees, GitHub setup, daily loop, agent loop
 │   └── scripts/             # worktree-reset.sh, ship-preflight.sh (ready to copy)
 ├── hooks/                   # Plugin SessionStart hook (silent outside configured repos)
-├── scripts/                 # bump-version.sh — release version bump + drift check
+├── scripts/                 # bump-version.sh — release version bump + drift check;
+│                            #   nt-health.py — read-only health check of the orchestrator box
 ├── .claude-plugin/          # Plugin manifest + marketplace (plugin name: dev-workflow)
 ├── extras/                  # LEGACY prompt collections, demoted — README.md there indexes them
 │   ├── context-files/       # AI tool context-file generators
@@ -145,5 +146,6 @@ Run each file directly:
 - `python3 dev-workflow/test_dw_board.py`
 - `python3 dev-workflow/test_work_fingerprint.py`
 - `python3 skills/ticket-loop/orchestrator/test_orch.py`
+- `python3 scripts/test_nt_health.py`
 - `bash skills/test_root_ladder.sh`
 - `bash skills/test_harness_guard.sh`

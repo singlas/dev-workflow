@@ -127,13 +127,16 @@ ops_send_raw() {  # $1 message
 # call, no subscription tokens. Timestamp-gated in ORCH_STATE_DIR.
 maybe_rollup() {
   [ -n "$ROLLUP_PY" ] || return 0
-  local today last="" root stamp summary
+  local today yesterday last="" root stamp summary
   today="$(date +%Y-%m-%d)"
   stamp="$ORCH_STATE_DIR/last-rollup"
   [ -f "$stamp" ] && last="$(cat "$stamp" 2>/dev/null)"
   [ "$last" = "$today" ] && return 0
+  # The first turn of a day reports the day that just ENDED: summarizing
+  # "today" at 00:05 covered minutes, and its alerts could never fire.
+  yesterday="$(date -d yesterday +%Y-%m-%d 2>/dev/null || date -v-1d +%Y-%m-%d 2>/dev/null || echo "$today")"
   root="${ORCH_STATE_ROOT:-$(dirname "$ROSTER")/state}"
-  summary="$(python3 "$ROLLUP_PY" --state-root "$root" --date "$today" 2>/dev/null || true)"
+  summary="$(python3 "$ROLLUP_PY" --state-root "$root" --date "$yesterday" 2>/dev/null || true)"
   echo "$today" > "$stamp"
   [ -n "$summary" ] && ops_send_raw "$summary"
 }
