@@ -170,6 +170,9 @@ predates that key). Follow the docs in order:
 2. **Scale to many repos** — the round-robin orchestrator (roster, pre-check,
    backoff) over the same image:
    [`skills/ticket-loop/orchestrator/README.md`](skills/ticket-loop/orchestrator/README.md).
+3. **Check it is healthy** — `scripts/nt-health.py` reads the box and reports
+   cost per pass, skipped passes, limit hits and version drift. It changes
+   nothing. See the *Health check* section of the orchestrator README.
 
 ## 2. The opinionated workflow
 
@@ -246,7 +249,8 @@ dev-workflow/
 ├── skills/                  # Claude Code plugin skills — worktree, standup, cleanup, release, ticket-loop
 ├── dev-process/             # The narrative playbook behind the skills (branches, worktrees, loop)
 ├── hooks/                   # Plugin SessionStart hook — auto-orients sessions in configured repos
-├── scripts/                 # Repo maintenance — bump-version.sh (release version bump + drift check)
+├── scripts/                 # Repo maintenance — bump-version.sh (release version bump + drift check),
+│                            #   deploy-nt.sh (box rollout), nt-health.py (read-only box health check)
 ├── .claude-plugin/          # Plugin manifest + marketplace (plugin name: dev-workflow)
 ├── extras/                  # The legacy copy-paste prompt collections (see extras/README.md)
 └── site/                    # HTML guide page + assets
