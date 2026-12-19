@@ -215,5 +215,152 @@ class Rollup(unittest.TestCase):
         self.assertNotIn("in 170", line)
 
 
+DAY = "2026-12-18"
+
+
+def _pass(date=DAY, hour=1, turns=20, ctx=50_000, cost=1.0, **extra):
+    """A real pass: `turns` turns at `ctx` context tokens per turn."""
+    rec = {"ts": f"{date}T{hour:02d}:00:00", "tenant": "t", "rc": 0, "limit": False,
+           "input_tokens": 100, "output_tokens": 5000,
+           "cache_read": ctx * turns, "cache_creation": 0,
+           "num_turns": turns, "total_cost_usd": cost}
+    rec.update(extra)
+    return rec
+
+
+def _fail(date=DAY, hour=1, **extra):
+    """A pass that failed before any work: one turn, zero tokens."""
+    rec = {"ts": f"{date}T{hour:02d}:00:00", "tenant": "t", "rc": 1, "limit": False,
+           "input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_creation": 0,
+           "num_turns": 1, "total_cost_usd": 0}
+    rec.update(extra)
+    return rec
+
+
+def _prior_week(daily_cost, date=DAY):
+    d = ur.datetime.date.fromisoformat(date)
+    return [_pass(date=(d - ur.datetime.timedelta(days=i)).isoformat(), cost=daily_cost)
+            for i in range(1, 8)]
+
+
+class Alerts(unittest.TestCase):
+    def _alerts(self, recs, env=None):
+        return ur.alerts({"x": recs}, DAY, env=env or {})
+
+    def test_healthy_day_has_no_alert_and_output_is_unchanged(self):
+        tenants = {"x": _prior_week(5) + [_pass(hour=h) for h in range(10)]}
+        agg = ur.aggregate(tenants, DAY)
+        self.assertEqual(ur.alerts(tenants, DAY, env={}), [])
+        self.assertEqual(ur.render(agg, DAY, ur.alerts(tenants, DAY, env={})),
+                         ur.render(agg, DAY))
+        self.assertTrue(ur.render(agg, DAY).startswith("📊 Agent usage"))
+
+    def test_context_per_turn_threshold(self):
+        self.assertEqual(self._alerts([_pass(ctx=120_000)]), [])
+        got = self._alerts([_pass(ctx=120_001)])
+        self.assertEqual(len(got), 1)
+        self.assertIn("x: context is 120K tokens per turn", got[0])
+        self.assertIn("healthy is about 50K", got[0])
+
+    def test_context_ignores_instant_failures(self):
+        # A failed pass has 1 turn and no tokens: it must not drag the median.
+        self.assertEqual(self._alerts([_pass(ctx=50_000)] + [_fail(rc=0)] * 3), [])
+
+    def test_cost_jump_threshold(self):
+        prior = _prior_week(10)                     # $10/day average
+        self.assertEqual(self._alerts(prior + [_pass(cost=20)]), [])
+        got = self._alerts(prior + [_pass(cost=20.5)])
+        self.assertEqual(len(got), 1)
+        self.assertIn("estimated cost $20 is 2.0x the prior week's daily average of $10", got[0])
+
+    def test_cost_jump_floor_skips_near_idle_tenant(self):
+        # Prior average $1/day (at the floor): 50x is noise, not a regression.
+        self.assertEqual(self._alerts(_prior_week(1) + [_pass(cost=50)]), [])
+
+    def test_prior_week_is_the_seven_days_before_not_including_the_date(self):
+        d = ur.datetime.date.fromisoformat(DAY)
+        far = (d - ur.datetime.timedelta(days=8)).isoformat()
+        # The report date's own cost must not raise the baseline; day 8 must not count.
+        recs = _prior_week(10) + [_pass(date=far, cost=10_000)] + [_pass(cost=30)]
+        got = self._alerts(recs)
+        self.assertEqual(len(got), 1)
+        self.assertIn("average of $10", got[0])
+        self.assertEqual(ur._prior_days(DAY)[0], "2026-12-17")
+        self.assertEqual(ur._prior_days(DAY)[-1], "2026-12-11")
+        self.assertNotIn(DAY, ur._prior_days(DAY))
+
+    def test_pass_count_threshold(self):
+        self.assertEqual(self._alerts([_pass(hour=h % 24) for h in range(30)]), [])
+        got = self._alerts([_pass(hour=h % 24) for h in range(31)])
+        self.assertEqual(got, ["⚠️ x: 31 real passes (alert above 30 a day)"])
+
+    def test_instant_failure_threshold_quotes_the_error(self):
+        err = "You've hit your weekly limit · resets 5:30pm (Asia/Kolkata)"
+        self.assertEqual(self._alerts([_fail(error=err)] * 4), [])
+        got = self._alerts([_fail(error=err)] * 4 + [_fail(error="other")])
+        self.assertEqual(len(got), 1)
+        self.assertIn("x: 5 passes failed instantly", got[0])
+        self.assertIn(f"Most common: {err} (x4)", got[0])
+
+    def test_instant_failures_recorded_as_limit_are_not_counted_twice(self):
+        got = self._alerts([_fail(limit=True, kind="session", reset="resets 2pm")] * 6)
+        self.assertEqual(got, ["⚠️ x: 6 passes hit a Claude session limit — resets 2pm (healthy is 0)"])
+
+    def test_limit_hit_fires_on_one(self):
+        got = self._alerts([_pass(), _fail(limit=True)])
+        self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude usage limit (healthy is 0)"])
+
+    def test_env_override(self):
+        recs = [_pass(hour=h) for h in range(5)]
+        self.assertEqual(self._alerts(recs), [])
+        got = self._alerts(recs, env={"USAGE_ALERT_PASSES_PER_DAY": "4"})
+        self.assertEqual(got, ["⚠️ x: 5 real passes (alert above 4 a day)"])
+        got = self._alerts([_pass(ctx=60_000)], env={"USAGE_ALERT_CONTEXT_PER_TURN": "55000"})
+        self.assertEqual(len(got), 1)
+
+    def test_bad_env_value_falls_back_to_default(self):
+        for bad in ("abc", "", "-3", "nan", "inf"):
+            t = ur.thresholds({"USAGE_ALERT_PASSES_PER_DAY": bad})
+            self.assertEqual(t["passes_per_day"], ur.PASSES_PER_DAY_WARN, bad)
+
+    def test_alerts_go_first(self):
+        tenants = {"x": [_pass(ctx=300_000)]}
+        out = ur.render(ur.aggregate(tenants, DAY), DAY, ur.alerts(tenants, DAY, env={}))
+        lines = out.split("\n")
+        self.assertTrue(lines[0].startswith("⚠️ x: context is 300K"))
+        self.assertEqual(lines[1], "")
+        self.assertEqual(lines[2], f"📊 Agent usage — {DAY}")
+
+    def test_malformed_records_do_not_crash(self):
+        recs = [
+            {"ts": f"{DAY}T01:00:00"},                                   # nothing else
+            {"ts": f"{DAY}T02:00:00", "num_turns": "lots", "rc": "x",
+             "total_cost_usd": "free", "cache_read": None, "error": 42},
+            {"ts": f"{DAY}T03:00:00", "num_turns": 0, "output_tokens": 10},  # zero turns
+            {"ts": None, "num_turns": 9},
+            {"num_turns": float("nan"), "total_cost_usd": float("inf")},
+            "not a dict",
+            {"ts": f"{DAY}T04:00:00", "limit": True, "kind": None, "reset": None},
+        ]
+        got = ur.alerts({"x": recs, "y": "not a list", "z": None}, DAY, env={})
+        self.assertEqual(got, ["⚠️ x: 1 pass hit a Claude usage limit (healthy is 0)"])
+        self.assertEqual(ur.alerts({"x": recs}, "not-a-date", env={}), [])
+
+    def test_main_end_to_end(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as root:
+            d = os.path.join(root, "x")
+            os.makedirs(d)
+            with open(os.path.join(d, "usage.jsonl"), "w") as fh:
+                for r in [_pass(ctx=300_000)]:
+                    fh.write(json.dumps(r) + "\n")
+                fh.write("{broken\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(ur.main(["--state-root", root, "--date", DAY]), 0)
+            self.assertTrue(buf.getvalue().startswith("⚠️ x: context is 300K"))
+
+
 if __name__ == "__main__":
     unittest.main()

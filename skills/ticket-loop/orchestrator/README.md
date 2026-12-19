@@ -212,6 +212,26 @@ a roster entry for a missing work tree blocks startup), and run `config`.
 Back up / re-seed `.local` from the box with
 `scp <host>:dev-workflow/.local/*.env .local/`.
 
+## Daily usage summary (`usage-rollup.py`)
+
+Once a day, the first turn after midnight sends a usage summary to the ops
+channel. The summary covers the day that just ended. It reads every tenant's
+`usage.jsonl`, paused tenants included. It costs no model tokens.
+
+Alert lines come first, one per problem. Each line names the tenant, the
+number and the healthy value. The script alerts when a tenant:
+
+- Uses more than 120K context tokens per turn (median of real passes; healthy is about 50K).
+- Costs more than 2x its daily average of the 7 days before. The script skips this check when that average is $1 or less.
+- Runs more than 30 real passes.
+- Has 5 or more passes that failed without work and without a limit hit. The line quotes the most common error.
+- Hits a Claude limit.
+
+A real pass is one that ran a model. With no alert, the message is the plain
+summary. To change a threshold, set its `USAGE_ALERT_*` variable in `orch.env`
+(the list is at the top of `usage-rollup.py`). The cost is the CLI's estimate
+at API prices: use it to compare days, not as a bill.
+
 ## Health check (`scripts/nt-health.py`)
 
 Run it after every deploy, and when the box behaves oddly:
