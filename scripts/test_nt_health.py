@@ -84,6 +84,19 @@ class TestAnalyze(unittest.TestCase):
         self.assertTrue(has(f, nh.FAIL, "Claude session limit"), f)
         self.assertTrue(has(f, nh.FAIL, "resets 5:30pm"), f)
 
+    def test_a_limit_hit_that_passes_have_recovered_from_is_only_a_warning(self):
+        hit = rec(20, turns=1, cost=0, rc=1, limit=True, kind="session")
+        f = nh.analyze(box({"hq": tenant([hit, rec(2), rec(1)])}))
+        self.assertTrue(has(f, nh.WARN, "passes have run since"), f)
+        self.assertFalse(has(f, nh.FAIL, "limit"), f)
+
+    def test_checks_left_out_is_a_note_not_a_failure(self):
+        data = box({"a": tenant([rec(1)])}, orch_log=[
+            "work-fingerprint pubx-hq: note: checks left out of the fingerprint for /x (gh refused them: …)"])
+        f = nh.analyze(data)
+        self.assertTrue(has(f, nh.INFO, "computed without check results"), f)
+        self.assertFalse(has(f, nh.WARN, "work fingerprint failing"), f)
+
     def test_unexplained_instant_failures_quote_the_error(self):
         fails = [rec(h, turns=1, cost=0, rc=1, error="You've hit your weekly limit") for h in range(1, 8)]
         f = nh.analyze(box({"hq": tenant(fails)}))
@@ -135,7 +148,7 @@ class TestAnalyze(unittest.TestCase):
         old = [rec(h, turns=70, ctx=300_000, cost=15) for h in range(2, 24)]
         new = [rec(0.6, turns=25, ctx=45_000, cost=1), rec(0.2, turns=28, ctx=50_000, cost=1.5)]
         data = box({"hq": tenant(old + new)}, scheduler={"hq": {"last_outcome": "dry"}},
-                   now_utc="2026-12-19T09:30:00", container_started="2026-12-19T08:30:00.5Z")
+                   now_utc=NOW.isoformat(), container_started="2026-12-19T14:00:00.5Z")
         f = nh.analyze(data)
         self.assertTrue(has(f, nh.INFO, "since restart: 2 passes, median 26 turns"), f)
         self.assertFalse(has(f, nh.WARN, "tokens per turn"), f)
@@ -144,7 +157,7 @@ class TestAnalyze(unittest.TestCase):
 
     def test_no_fingerprint_is_not_a_warning_before_the_first_pass_finishes(self):
         data = box({"hq": tenant([rec(3)], fingerprint=False)}, scheduler={"hq": {"last_outcome": "dry"}},
-                   now_utc="2026-12-19T09:30:00", container_started="2026-12-19T09:20:00Z")
+                   now_utc=NOW.isoformat(), container_started="2026-12-19T14:50:00Z")
         f = nh.analyze(data)
         self.assertFalse(has(f, nh.WARN, "no noop-fingerprint"), f)
         self.assertTrue(has(f, nh.INFO, "no pass has finished since the restart"), f)
@@ -162,7 +175,9 @@ class TestCollector(unittest.TestCase):
             root = Path(tmp)
             sd = root / "state" / "acme"
             (sd / "logs").mkdir(parents=True)
-            now = datetime.datetime.now()
+            # The pass writes LOCAL time; pretend the tenant runs at UTC+5:30.
+            utc_now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+            now = utc_now + datetime.timedelta(hours=5, minutes=30)
             fresh = {"ts": now.isoformat(timespec="seconds"), "rc": 0, "num_turns": 9, "total_cost_usd": 1}
             old = dict(fresh, ts="2020-01-01T00:00:00")
             (sd / "usage.jsonl").write_text(json.dumps(old) + "\n" + json.dumps(fresh) + "\nnot json\n")
@@ -184,6 +199,9 @@ class TestCollector(unittest.TestCase):
             t = data["tenants"]["acme"]
             self.assertEqual(len(t["usage"]), 1)                    # the 2020 record is out of window
             self.assertEqual(t["usage"][0]["num_turns"], 9)
+            self.assertEqual(t["utc_offset_min"], 330)                # offset measured from the file
+            got = datetime.datetime.fromisoformat(t["usage"][0]["ts"])
+            self.assertLess(abs((got - utc_now).total_seconds()), 120)  # reported in UTC
             self.assertEqual(t["questions"], 2)
             self.assertTrue(t["fingerprint"])
             self.assertEqual(t["log"]["sweep_missing"], 1)

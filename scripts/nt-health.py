@@ -61,10 +61,14 @@ import datetime, json, os
 from pathlib import Path
 
 root = Path(ROOT)
-now = datetime.datetime.now()
-cutoff = (now - datetime.timedelta(days=DAYS)).isoformat(timespec="seconds")
+# Everything is reported in UTC. Usage records carry a naive LOCAL timestamp in
+# the tenant's own timezone (the pass runs with TZ set; `docker exec` does not),
+# so each tenant's offset is measured: the last record's timestamp against the
+# file's modification time, which is when that record was appended.
+now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+cutoff = (now - datetime.timedelta(days=DAYS + 1)).isoformat(timespec="seconds")
 out = {"now": now.isoformat(timespec="seconds"),
-       "now_utc": datetime.datetime.utcnow().isoformat(timespec="seconds"),
+       "now_utc": now.isoformat(timespec="seconds"),
        "root": str(root), "tenants": {},
        "memory": [], "image": {}, "errors": []}
 
@@ -90,6 +94,19 @@ for sd in sorted(p for p in state_root.glob("*") if p.is_dir()) if state_root.is
             t["usage"].append({k: rec.get(k) for k in (
                 "ts", "rc", "limit", "kind", "reset", "error", "num_turns", "duration_ms",
                 "output_tokens", "cache_read", "cache_creation", "total_cost_usd")})
+    offset = datetime.timedelta(0)
+    try:
+        last = datetime.datetime.fromisoformat(str(t["usage"][-1]["ts"])[:19])
+        wrote = datetime.datetime.fromtimestamp((sd / "usage.jsonl").stat().st_mtime, datetime.timezone.utc).replace(tzinfo=None)
+        offset = datetime.timedelta(minutes=15 * round((last - wrote).total_seconds() / 900.0))
+    except (IndexError, KeyError, ValueError, OSError):
+        pass
+    t["utc_offset_min"] = int(offset.total_seconds() // 60)
+    for rec in t["usage"]:
+        try:
+            rec["ts"] = (datetime.datetime.fromisoformat(str(rec["ts"])[:19]) - offset).isoformat(timespec="seconds")
+        except ValueError:
+            pass
     try:
         st = json.loads((sd / "state.json").read_text())
         t["questions"] = len(st.get("questions") or {})
@@ -228,12 +245,12 @@ def tenant_stats(usage, now):
 
 
 def restart_local(data):
-    """When the container started, on the box's own clock (the clock the usage
-    records use), or None when the data does not carry it."""
+    """When the container started (UTC, like every timestamp the collector
+    reports), or None when the data does not carry it."""
     try:
-        started = datetime.datetime.fromisoformat(str(data["container_started"])[:19])
-        now_utc = datetime.datetime.fromisoformat(data["now_utc"])
-        return datetime.datetime.fromisoformat(data["now"]) - (now_utc - started)
+        if not data.get("now_utc"):
+            return None
+        return datetime.datetime.fromisoformat(str(data["container_started"])[:19])
     except (KeyError, ValueError, TypeError):
         return None
 
@@ -261,7 +278,14 @@ def analyze(data, expect_version=None):
         f.append((FAIL, "image", "missing from /opt/dev-workflow/bin: %s" % ", ".join(missing)))
 
     log = data.get("orch_log") or []
-    fp_errors = [l for l in log if "work-fingerprint" in l]
+    fp_lines = [l for l in log if "work-fingerprint" in l]
+    # "checks left out" is the tool working around a token that cannot read check
+    # runs — the fingerprint WAS computed. Only other lines are failures.
+    fp_notes = [l for l in fp_lines if "checks left out" in l]
+    fp_errors = [l for l in fp_lines if "checks left out" not in l]
+    if fp_notes:
+        f.append((INFO, "skip", "fingerprint computed without check results (the GitHub token cannot "
+                                "read them) — %d time(s) in the log window" % len(fp_notes)))
     if fp_errors:
         f.append((WARN, "skip", "work fingerprint failing (%d line(s)); the unchanged-work skip is off "
                                 "for that tenant. Last: %s" % (len(fp_errors), fp_errors[-1][-200:])))
@@ -273,7 +297,7 @@ def analyze(data, expect_version=None):
     restarted = restart_local(data)
     if restarted is not None:
         up_min = int((now - restarted).total_seconds() // 60)
-        f.append((INFO, "uptime", "box time %s; restarted %d min ago%s" % (
+        f.append((INFO, "uptime", "%s UTC; restarted %d min ago%s" % (
             data["now"][11:16], up_min,
             " — too soon to judge the skip (it needs two cycles, about 40 min)" if up_min < 40 else "")))
     sched = data.get("scheduler") or {}
@@ -311,14 +335,19 @@ def analyze(data, expect_version=None):
             f.append((FAIL, name, "%d failed passes in a row" % ps["error_streak"]))
         if s["limits"]:
             last = s["limits"][-1]
-            f.append((FAIL, name, "%d pass(es) hit a Claude %s limit in 24h%s" % (
-                len(s["limits"]), last.get("kind") or "usage",
-                " — %s" % last["reset"] if last.get("reset") else "")))
+            newest = max((str(r.get("ts")) for r in t.get("usage") or []), default="")
+            # Locked out NOW only if the newest record is itself a limit hit.
+            locked = str(last.get("ts")) == newest
+            f.append((FAIL if locked else WARN, name, "%d pass(es) hit a Claude %s limit in 24h, latest at "
+                      "%s UTC%s%s" % (len(s["limits"]), last.get("kind") or "usage",
+                                      str(last.get("ts"))[5:16].replace("T", " "),
+                                      " — %s" % last["reset"] if last.get("reset") else "",
+                                      "" if locked else "; passes have run since")))
         unexplained = [r for r in s["instant_fails"] if not r.get("limit")]
         if len(unexplained) >= INSTANT_FAIL_WARN:
             said = collections.Counter((r.get("error") or "no error text recorded")[:120]
                                        for r in unexplained).most_common(1)[0]
-            f.append((WARN, name, "%d passes failed instantly in 24h, latest at %s. Most common: %s (x%d)"
+            f.append((WARN, name, "%d passes failed instantly in 24h, latest at %s UTC. Most common: %s (x%d)"
                       % (len(unexplained), str(unexplained[-1].get("ts"))[5:16].replace("T", " "),
                          said[0], said[1])))
         # Judge cost per pass on the current image when it has run here, else on 24h.
@@ -348,7 +377,7 @@ def analyze(data, expect_version=None):
             else:
                 f.append((INFO, name, "no pass has finished since the restart, so no fingerprint yet"))
         tl = t.get("log") or {}
-        if tl.get("sweep_missing"):
+        if tl.get("sweep_missing") and fresh:
             f.append((WARN, name, "the latest pass could not find sweep-worktrees.sh — "
                                   "worktree clean-up and the stale-PR rule are not running"))
 
