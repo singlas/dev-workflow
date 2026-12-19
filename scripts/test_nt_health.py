@@ -117,7 +117,7 @@ class TestAnalyze(unittest.TestCase):
         self.assertTrue(has(f, nh.FAIL, "missing from /opt/dev-workflow/bin: sweep-worktrees.sh"), f)
         self.assertTrue(has(f, nh.FAIL, "4 failed passes in a row"), f)
         self.assertTrue(has(f, nh.FAIL, "4.0% free"), f)
-        self.assertTrue(has(f, nh.WARN, "sweep-worktrees.sh is missing"), f)
+        self.assertTrue(has(f, nh.WARN, "could not find sweep-worktrees.sh"), f)
         self.assertEqual(nh.exit_code(f), 2)
 
     def test_cost_jump_against_the_prior_week(self):
@@ -129,6 +129,26 @@ class TestAnalyze(unittest.TestCase):
         f = nh.analyze(data)
         self.assertTrue(has(f, nh.INFO, "2 auto-memory file(s)"), f)
         self.assertEqual(nh.exit_code(f), 0)
+
+    def test_after_a_restart_the_current_image_is_judged_not_the_old_one(self):
+        # 23h of bloated passes on the old image, then a restart 60 min ago and two lean passes.
+        old = [rec(h, turns=70, ctx=300_000, cost=15) for h in range(2, 24)]
+        new = [rec(0.6, turns=25, ctx=45_000, cost=1), rec(0.2, turns=28, ctx=50_000, cost=1.5)]
+        data = box({"hq": tenant(old + new)}, scheduler={"hq": {"last_outcome": "dry"}},
+                   now_utc="2026-12-19T09:30:00", container_started="2026-12-19T08:30:00.5Z")
+        f = nh.analyze(data)
+        self.assertTrue(has(f, nh.INFO, "since restart: 2 passes, median 26 turns"), f)
+        self.assertFalse(has(f, nh.WARN, "tokens per turn"), f)
+        self.assertFalse(has(f, nh.WARN, "do nothing take"), f)
+        self.assertTrue(has(f, nh.INFO, "restarted 60 min ago"), f)
+
+    def test_no_fingerprint_is_not_a_warning_before_the_first_pass_finishes(self):
+        data = box({"hq": tenant([rec(3)], fingerprint=False)}, scheduler={"hq": {"last_outcome": "dry"}},
+                   now_utc="2026-12-19T09:30:00", container_started="2026-12-19T09:20:00Z")
+        f = nh.analyze(data)
+        self.assertFalse(has(f, nh.WARN, "no noop-fingerprint"), f)
+        self.assertTrue(has(f, nh.INFO, "no pass has finished since the restart"), f)
+        self.assertTrue(has(f, nh.INFO, "too soon to judge the skip"), f)
 
     def test_paused_tenant_is_quiet(self):
         f = nh.analyze(box({"rasa": tenant([])}))
@@ -149,7 +169,9 @@ class TestCollector(unittest.TestCase):
             (sd / "state.json").write_text(json.dumps({"questions": {"A-1": {}, "A-2": {}}}))
             (sd / "noop-fingerprint").write_text("abc\n")
             (sd / "logs" / "ticket-loop-cron.log").write_text(
-                "x note: sweep-worktrees.sh not found at /opt — skipping sweep\n"
+                "a note: sweep-worktrees.sh not found at /opt — skipping sweep\n"      # an OLD pass
+                "b === /ticket-loop  — start (HEAD a) ===\n" + "filler\n" * 20 +
+                "x note: sweep-worktrees.sh not found at /opt — skipping sweep\n"      # the latest pass
                 "y === /ticket-loop  — start (HEAD a) ===\n")
             (root / "orch").mkdir()
             (root / "orch" / "orch-state.json").write_text(json.dumps({"projects": {"acme": {"error_streak": 0}}}))

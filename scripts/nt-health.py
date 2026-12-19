@@ -63,7 +63,9 @@ from pathlib import Path
 root = Path(ROOT)
 now = datetime.datetime.now()
 cutoff = (now - datetime.timedelta(days=DAYS)).isoformat(timespec="seconds")
-out = {"now": now.isoformat(timespec="seconds"), "root": str(root), "tenants": {},
+out = {"now": now.isoformat(timespec="seconds"),
+       "now_utc": datetime.datetime.utcnow().isoformat(timespec="seconds"),
+       "root": str(root), "tenants": {},
        "memory": [], "image": {}, "errors": []}
 
 def tail_lines(path, max_bytes=400000):
@@ -94,8 +96,13 @@ for sd in sorted(p for p in state_root.glob("*") if p.is_dir()) if state_root.is
     except (OSError, ValueError):
         pass
     t["fingerprint"] = (sd / "noop-fingerprint").is_file()
-    # Counts of known lines in the recent pass log — never the log text itself.
+    # Counts of known lines in the LATEST pass's part of the log — never the log
+    # text itself, and never older passes (a fixed problem must stop showing).
     lines = tail_lines(sd / "logs" / "ticket-loop-cron.log")
+    starts = [i for i, l in enumerate(lines) if " — start (" in l]
+    if starts:
+        # the sweep note is written just BEFORE the start line of its pass
+        lines = lines[max(0, starts[-1] - 6):]
     for key, needle in (("sweep_missing", "sweep-worktrees.sh not found"),
                         ("warn", "WARN"), ("starts", " — start ("),
                         ("stale_marked", "stale: marked PR")):
@@ -220,6 +227,17 @@ def tenant_stats(usage, now):
     }
 
 
+def restart_local(data):
+    """When the container started, on the box's own clock (the clock the usage
+    records use), or None when the data does not carry it."""
+    try:
+        started = datetime.datetime.fromisoformat(str(data["container_started"])[:19])
+        now_utc = datetime.datetime.fromisoformat(data["now_utc"])
+        return datetime.datetime.fromisoformat(data["now"]) - (now_utc - started)
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 def analyze(data, expect_version=None):
     """[(level, area, message)] from collected data. No I/O."""
     f = []
@@ -252,6 +270,12 @@ def analyze(data, expect_version=None):
         f.append((WARN, "telegram", "%d Telegram poll errors in the log window" % ingress_errors))
 
     now = datetime.datetime.fromisoformat(data["now"])
+    restarted = restart_local(data)
+    if restarted is not None:
+        up_min = int((now - restarted).total_seconds() // 60)
+        f.append((INFO, "uptime", "box time %s; restarted %d min ago%s" % (
+            data["now"][11:16], up_min,
+            " — too soon to judge the skip (it needs two cycles, about 40 min)" if up_min < 40 else "")))
     sched = data.get("scheduler") or {}
     for name, t in sorted((data.get("tenants") or {}).items()):
         ps = sched.get(name) or {}
@@ -269,6 +293,18 @@ def analyze(data, expect_version=None):
                               "(prior week avg $%.2f/day) | log window: %d ran, %d skipped unchanged, %d idle"
                   % (s["passes"], s["turns"], s["context_per_turn"] / 1000, s["cost"],
                      s["prev_daily_cost"], ran, skipped, idle)))
+        # What the CURRENT image has done. After a deploy this is the line that
+        # says whether a fix worked; the 24h figures still carry the old image.
+        since = [r for r in (t.get("usage") or [])
+                 if restarted is not None and str(r.get("ts")) >= restarted.isoformat(timespec="seconds")]
+        since_real = [r for r in since if _real(r)]
+        if since_real:
+            f.append((INFO, name, "since restart: %d passes, median %d turns, %dK context/turn, est. $%.2f"
+                      % (len(since_real), _median(_n(r, "num_turns") for r in since_real),
+                         _median((_n(r, "cache_read") + _n(r, "cache_creation")) / max(_n(r, "num_turns"), 1)
+                                 for r in since_real) / 1000,
+                         sum(_n(r, "total_cost_usd") for r in since_real))))
+        fresh = restarted is None or bool(since_real)   # has this image finished a pass here?
         if ps.get("parked_until"):
             f.append((FAIL, name, "parked until %s after repeated crashes" % ps["parked_until"]))
         if (ps.get("error_streak") or 0) >= 3:
@@ -282,13 +318,21 @@ def analyze(data, expect_version=None):
         if len(unexplained) >= INSTANT_FAIL_WARN:
             said = collections.Counter((r.get("error") or "no error text recorded")[:120]
                                        for r in unexplained).most_common(1)[0]
-            f.append((WARN, name, "%d passes failed instantly in 24h. Most common: %s (x%d)"
-                      % (len(unexplained), said[0], said[1])))
-        if s["context_per_turn"] > CONTEXT_PER_TURN_WARN:
+            f.append((WARN, name, "%d passes failed instantly in 24h, latest at %s. Most common: %s (x%d)"
+                      % (len(unexplained), str(unexplained[-1].get("ts"))[5:16].replace("T", " "),
+                         said[0], said[1])))
+        # Judge cost per pass on the current image when it has run here, else on 24h.
+        basis = since_real if (restarted is not None and since_real) else \
+            [r for r in (t.get("usage") or []) if _real(r)
+             and str(r.get("ts")) >= (now - datetime.timedelta(days=1)).isoformat(timespec="seconds")]
+        ctx = _median((_n(r, "cache_read") + _n(r, "cache_creation")) / max(_n(r, "num_turns"), 1)
+                      for r in basis)
+        turns = _median(_n(r, "num_turns") for r in basis)
+        if ctx > CONTEXT_PER_TURN_WARN:
             f.append((WARN, name, "context is %dK tokens per turn (healthy is about 50K) — "
-                                  "something large is loaded every pass" % (s["context_per_turn"] / 1000)))
-        if s["turns"] > IDLE_TURNS_WARN and ps.get("last_outcome") in ("dry", "waiting"):
-            f.append((WARN, name, "passes that do nothing take a median of %d turns" % s["turns"]))
+                                  "something large is loaded every pass" % (ctx / 1000)))
+        if turns > IDLE_TURNS_WARN and ps.get("last_outcome") in ("dry", "waiting"):
+            f.append((WARN, name, "passes that do nothing take a median of %d turns" % turns))
         if s["passes"] > PASSES_PER_DAY_WARN:
             f.append((WARN, name, "%d real passes in 24h" % s["passes"]))
         if s["prev_daily_cost"] > 1 and s["cost"] > COST_JUMP_FACTOR * s["prev_daily_cost"]:
@@ -298,12 +342,15 @@ def analyze(data, expect_version=None):
             f.append((WARN, name, "%d open questions in state.json — send `prune questions` in the group"
                       % t["questions"]))
         if ps.get("last_outcome") in ("dry", "waiting") and not t.get("fingerprint") and not fp_errors:
-            f.append((WARN, name, "last pass did nothing (%s) but no noop-fingerprint was stored — "
-                                  "the next pass cannot be skipped" % ps["last_outcome"]))
+            if fresh:
+                f.append((WARN, name, "last pass did nothing (%s) but no noop-fingerprint was stored — "
+                                      "the next pass cannot be skipped" % ps["last_outcome"]))
+            else:
+                f.append((INFO, name, "no pass has finished since the restart, so no fingerprint yet"))
         tl = t.get("log") or {}
         if tl.get("sweep_missing"):
-            f.append((WARN, name, "the pass log still says sweep-worktrees.sh is missing (%d time(s) in "
-                                  "its recent tail; old entries age out)" % tl["sweep_missing"]))
+            f.append((WARN, name, "the latest pass could not find sweep-worktrees.sh — "
+                                  "worktree clean-up and the stale-PR rule are not running"))
 
     for m in data.get("memory") or []:
         level = WARN if m["bytes"] > MEMORY_BYTES_WARN else INFO
