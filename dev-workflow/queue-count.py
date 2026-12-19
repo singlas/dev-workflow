@@ -31,7 +31,7 @@ from pathlib import Path
 LINEAR_URL = "https://api.linear.app/graphql"
 
 GQL = ("query($filter: IssueFilter) { issues(filter: $filter, first: 100) "
-       "{ nodes { identifier labels { nodes { name } } } } }")
+       "{ nodes { identifier updatedAt labels { nodes { name } } } } }")
 
 
 def load_config(path):
@@ -83,17 +83,35 @@ def build_payload(team, label, states, project=None):
     return {"query": GQL, "variables": {"filter": flt}}
 
 
-def count_eligible(body, exclude_labels):
-    """Count nodes carrying none of the exclude labels (client-side filter,
-    mirroring the Linear list_actionable mapping)."""
+def eligible_nodes(body, exclude_labels):
+    """Nodes carrying none of the exclude labels (client-side filter, mirroring
+    the Linear list_actionable mapping)."""
     ex = {e.lower() for e in exclude_labels}
-    n = 0
-    for node in body["data"]["issues"]["nodes"]:
-        names = {l["name"].lower() for l in node["labels"]["nodes"]}
-        if names & ex:
-            continue
-        n += 1
-    return n
+    return [node for node in body["data"]["issues"]["nodes"]
+            if not ({l["name"].lower() for l in node["labels"]["nodes"]} & ex)]
+
+
+def count_eligible(body, exclude_labels):
+    """Count nodes carrying none of the exclude labels."""
+    return len(eligible_nodes(body, exclude_labels))
+
+
+def fetch(key, payload):
+    """POST one payload to Linear; return the parsed body. Exits non-zero with a
+    message on any failure (callers fail open on that)."""
+    req = urllib.request.Request(
+        LINEAR_URL,
+        data=json.dumps(payload).encode(),
+        # Personal API keys go bare in Authorization (Bearer is for OAuth tokens).
+        headers={"Content-Type": "application/json", "Authorization": key})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = json.load(resp)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        sys.exit(f"error: linear graphql unreachable: {exc}")
+    if body.get("errors"):
+        sys.exit(f"error: linear: {body['errors'][0].get('message', 'unknown')}")
+    return body
 
 
 def main():
@@ -106,18 +124,7 @@ def main():
         sys.exit("error: LINEAR_API_KEY is not set")
     data, mod = load_config(args.config)
     team, label, states, excludes, project = read_roles(data, mod)
-    req = urllib.request.Request(
-        LINEAR_URL,
-        data=json.dumps(build_payload(team, label, states, project)).encode(),
-        # Personal API keys go bare in Authorization (Bearer is for OAuth tokens).
-        headers={"Content-Type": "application/json", "Authorization": key})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            body = json.load(resp)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        sys.exit(f"error: linear graphql unreachable: {exc}")
-    if body.get("errors"):
-        sys.exit(f"error: linear: {body['errors'][0].get('message', 'unknown')}")
+    body = fetch(key, build_payload(team, label, states, project))
     print(count_eligible(body, excludes))
 
 

@@ -282,6 +282,14 @@ fi
 RAW_OUT="$(mktemp "${TMPDIR:-/tmp}/dw-pass-out.XXXXXX")"
 RAW_ERR="$(mktemp "${TMPDIR:-/tmp}/dw-pass-err.XXXXXX")"
 RESULT_FILE="$(mktemp "${TMPDIR:-/tmp}/dw-pass-result.XXXXXX")"
+# Auto-memory is OFF for a headless pass. It is a notebook the agent writes for
+# itself and reads back at the start of every session, with nobody reviewing it.
+# On one unattended tenant it grew to 440 files of self-written "laws" that every
+# pass re-read and extended: an idle pass went from ~50K tokens of context per
+# turn to ~300K, and from 20 turns to 70, for a board that had not changed. The
+# loop's durable state lives in state.json, the tracker and git — none of it in
+# memory. TICKET_LOOP_AUTO_MEMORY=1 turns it back on for a tenant that wants it.
+[ "${TICKET_LOOP_AUTO_MEMORY:-0}" = 1 ] || export CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
 claude -p "$INVOKE $*" \
   --output-format json \
   ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
