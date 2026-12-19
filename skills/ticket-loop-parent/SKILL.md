@@ -681,6 +681,13 @@ queue label counts as Intake, never as Queued):
 
 ### 9. Pass outcome line — the LAST act of every pass
 
+**An idle pass ends here, cheaply.** When the CENTRAL part drained nothing and
+no child had work, write the outcome line and stop. Do not re-measure the board
+a second time to prove it is unchanged, audit your own pass, or write notes,
+lessons or rules for the next pass: an idle pass has nothing to hand over, and
+the next pass reads the board itself. A pass that did nothing should cost a
+handful of tool calls, not dozens of turns.
+
 Write the one-line JSON summary to **the PARENT's**
 `$TICKET_LOOP_STATE_DIR/outcome.json` — even on a fully idle pass, and under
 `--dry-run` / `--report`. The orchestrator classifies the parent entry from
