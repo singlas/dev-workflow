@@ -141,6 +141,7 @@ Run each file directly:
 
 - `python3 dev-workflow/test_validate.py`
 - `python3 dev-workflow/test_queue_count.py`
+- `python3 dev-workflow/test_dw_board.py`
 - `python3 skills/ticket-loop/orchestrator/test_orch.py`
 - `bash skills/test_root_ladder.sh`
 - `bash skills/test_harness_guard.sh`

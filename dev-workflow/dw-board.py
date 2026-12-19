@@ -8,6 +8,10 @@
     dw-board prune    [--config dev-workflow.yml] [--team NAME] [--days N] [--yes]
     dw-board import   [FILE] [--config dev-workflow.yml] [--team NAME] [--yes]
 
+    every command also takes:
+      --project NAME    override tracker.project (scope to that Linear Project)
+      --all-projects    ignore tracker.project and --project: team-wide, this run only
+
     uv run dev-workflow/dw-board.py snapshot        # framework checkout (uv supplies PyYAML)
     python3 dev-workflow/dw-board.py snapshot       # bare system python3 (stdlib fallback)
 
@@ -20,6 +24,11 @@ Linear over `urllib` (no third-party HTTP dep).
 Credentials come from the ENVIRONMENT ONLY — `LINEAR_API_KEY`, with the same
 `.env` worktree fallback niptao's scripts use (we extract just that one key, never
 source the whole file, and never read it from dev-workflow.yml).
+
+Two modes, chosen by config alone. With `tracker.project` unset every command is
+team-wide. With it set (a repo that shares its Linear team with other repos) every
+command sees and touches only that Project: snapshot lists it alone, prune can never
+report or trash another Project's issue, import creates into it and refuses any other.
 
 `snapshot` is read-only. `prune` is the one gated mutation: it never deletes unless
 `board.prune.allow_delete` is true in config AND `--yes` is passed at run time; with
@@ -149,9 +158,22 @@ def _gql(key, query, variables):
     return payload["data"]
 
 
-def _paged_issues(key, team, state_types, node_fields):
+def _issue_filter(team, state_types, project=None):
+    """The IssueFilter for one team's issues by state.type. `project` adds the
+    SAME clause queue-count.py's build_payload uses (a case-sensitive `eq` on the
+    Project name), so the board and the queue pre-check agree on what a repo's
+    slice of a shared team is. test_dw_board.py pins the two together."""
+    flt = {"team": {"name": {"eq": team}}, "state": {"type": state_types}}
+    if project:
+        flt["project"] = {"name": {"eq": project}}
+    return flt
+
+
+def _paged_issues(key, team, state_types, node_fields, project=None):
     """Page through a team's issues filtered by state.type, returning all nodes.
-    `state_types` is a dict like {"nin": [...]} or {"in": [...]}."""
+    `state_types` is a dict like {"nin": [...]} or {"in": [...]}. `project`
+    scopes the query server-side, so a small Project on a large shared team does
+    not page through the whole team."""
     query = (
         "query($filter: IssueFilter, $after: String) {\n"
         "  issues(filter: $filter, first: 100, after: $after) {\n"
@@ -163,10 +185,7 @@ def _paged_issues(key, team, state_types, node_fields):
     nodes = []
     after = None
     while True:
-        variables = {
-            "filter": {"team": {"name": {"eq": team}}, "state": {"type": state_types}},
-            "after": after,
-        }
+        variables = {"filter": _issue_filter(team, state_types, project), "after": after}
         data = _gql(key, query, variables)
         page = data["issues"]
         nodes.extend(page["nodes"])
@@ -175,6 +194,48 @@ def _paged_issues(key, team, state_types, node_fields):
         else:
             break
     return nodes
+
+
+# ── project scope ─────────────────────────────────────────────────────────────
+def _project_scope(args, data):
+    """The Linear Project this run is scoped to, or None for team-wide.
+    Precedence: --all-projects (team-wide) > --project > tracker.project."""
+    if getattr(args, "all_projects", False):
+        return None
+    project = getattr(args, "project", None) or _cfg(data, "tracker.project")
+    return str(project) if project not in (None, "") else None
+
+
+PROJECT_EXISTS = (
+    "query($team: String!, $project: String!) {\n"
+    "  teams(filter: {name: {eq: $team}}) {\n"
+    "    nodes { id projects(filter: {name: {eq: $project}}, first: 1) { nodes { id } } }\n"
+    "  }\n"
+    "}"
+)
+
+
+def _project_error(key, team, project):
+    """None when `project` is a Project of `team`, else the error to print. Called
+    only when a scoped query came back empty, to tell "this Project has nothing
+    here" (fine) from "there is no such Project" (a typo that would otherwise
+    look like an empty board forever)."""
+    teams = (_gql(key, PROJECT_EXISTS, {"team": team, "project": project}).get("teams") or {})
+    nodes = teams.get("nodes") or []
+    if not nodes:
+        return "team %r not found on the board" % team
+    if any((t.get("projects") or {}).get("nodes") for t in nodes):
+        return None
+    return ("project %r not found in team %r — check tracker.project / --project "
+            "(the name is case-sensitive), or pass --all-projects for the whole team"
+            % (project, team))
+
+
+def _in_scope(node, project):
+    """Client-side twin of the query's project clause. The query already filters;
+    this makes sure a node from another Project can never be rendered or trashed
+    even if the server-side filter were ever dropped or ignored."""
+    return (node.get("project") or {}).get("name") == project
 
 
 # ── snapshot ──────────────────────────────────────────────────────────────────
@@ -229,15 +290,21 @@ def _grouped(items, keyfn):
     return order
 
 
-def _header(title, stamp, team):
+def _header(title, stamp, team, project=None):
+    scope = "team %s, project %s" % (team, project) if project else "team %s" % team
     return (
         "<!-- GENERATED by dw-board.py snapshot on %s — DO NOT EDIT.\n"
-        "     Linear (team %s) is the source of truth; re-run to refresh. -->\n\n"
-        "# %s\n\n" % (stamp, team, title)
+        "     Linear (%s) is the source of truth; re-run to refresh. -->\n\n"
+        "# %s\n\n" % (stamp, scope, title)
     )
 
 
-def _render_todo(issues):
+# The renderers take `scoped`: True when the whole board is one Project. The
+# project column and the per-project grouping then say the same thing on every
+# line (the header already names the Project), so they are dropped.
+
+
+def _render_todo(issues, scoped=False):
     rows = sorted((i for i in issues if i["bucket"] == "todo"),
                   key=lambda i: (i["prSort"], i["project"]))
     if not rows:
@@ -247,16 +314,20 @@ def _render_todo(issues):
         lines = []
         for i in group:
             lbl = " `%s`" % ",".join(i["labels"]) if i["labels"] else ""
-            lines.append("- **%s** · %s%s — %s" % (i["id"], i["project"], lbl, i["title"]))
+            proj = "" if scoped else " · %s" % i["project"]
+            lines.append("- **%s**%s%s — %s" % (i["id"], proj, lbl, i["title"]))
         out.append("### %s\n%s\n" % (pr_name, "\n".join(lines)))
     return "\n".join(out)
 
 
-def _render_backlog(issues):
+def _render_backlog(issues, scoped=False):
     rows = sorted((i for i in issues if i["bucket"] == "backlog"),
                   key=lambda i: (i["project"], i["prSort"]))
     if not rows:
         return "_(empty)_\n"
+    if scoped:
+        return "\n".join("- **%s** · %s — %s" % (i["id"], i["prName"], i["title"])
+                         for i in rows) + "\n"
     out = []
     for project, group in _grouped(rows, lambda i: i["project"]):
         lines = ["- **%s** · %s — %s" % (i["id"], i["prName"], i["title"]) for i in group]
@@ -264,7 +335,7 @@ def _render_backlog(issues):
     return "\n".join(out)
 
 
-def _render_v2(issues):
+def _render_v2(issues, scoped=False):
     rows = [i for i in issues if i["bucket"] == "v2"]
     for i in rows:
         i["mkey"] = i["milestone"] or "(no milestone)"
@@ -276,8 +347,9 @@ def _render_v2(issues):
         lines = []
         for i in group:
             tag = " `%s`" % ",".join(i["gate_labels"]) if i["gate_labels"] else ""
-            lines.append("- **%s** · %s · %s%s — %s"
-                         % (i["id"], i["prName"], i["project"], tag, i["title"]))
+            proj = "" if scoped else " · %s" % i["project"]
+            lines.append("- **%s** · %s%s%s — %s"
+                         % (i["id"], i["prName"], proj, tag, i["title"]))
         out.append("### %s\n%s\n" % (mkey, "\n".join(lines)))
     return "\n".join(out)
 
@@ -286,7 +358,7 @@ def _srank(stype):
     return 0 if stype == "started" else (1 if stype == "unstarted" else 2)
 
 
-def _render_gate(issues, gate):
+def _render_gate(issues, gate, scoped=False):
     rows = [i for i in issues if gate in i["labels"]]
     if not rows:
         return "_(nothing labeled %s)_\n" % gate
@@ -299,8 +371,9 @@ def _render_gate(issues, gate):
         lines = []
         for i in group:
             tag = " `%s`" % ",".join(i["gate_labels"]) if i["gate_labels"] else ""
-            lines.append("- **%s** · %s · %s%s — %s"
-                         % (i["id"], i["prName"], i["project"], tag, i["title"]))
+            proj = "" if scoped else " · %s" % i["project"]
+            lines.append("- **%s** · %s%s%s — %s"
+                         % (i["id"], i["prName"], proj, tag, i["title"]))
         out.append("### %s\n%s\n" % (sname[srank], "\n".join(lines)))
     return "\n".join(out)
 
@@ -328,7 +401,18 @@ def cmd_snapshot(args):
         base = os.path.dirname(os.path.abspath(args.config))
         out_dir = views if os.path.isabs(views) else os.path.join(base, views)
 
-    nodes = _paged_issues(key, team, {"nin": ["completed", "canceled"]}, SNAPSHOT_FIELDS)
+    project = _project_scope(args, data)
+    scoped = project is not None
+    nodes = _paged_issues(key, team, {"nin": ["completed", "canceled"]}, SNAPSHOT_FIELDS, project)
+    if scoped:
+        nodes = [n for n in nodes if _in_scope(n, project)]
+        if not nodes:
+            # Empty is fine for a real Project (empty views, exit 0); a Project
+            # that does not exist is a config error, not an empty board.
+            err = _project_error(key, team, project)
+            if err:
+                sys.stderr.write("ERROR: %s\n" % err)
+                return 1
     # Drop onboarding stubs (no project), mirroring niptao.
     issues = [_normalize(n, gates) for n in nodes if (n.get("project") or {}).get("name")]
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -346,21 +430,27 @@ def cmd_snapshot(args):
         return 0
     try:
         _write(out_dir, "todo.md",
-               _header("TODO — active work (In Progress + Todo)", stamp, team) + _render_todo(issues))
+               _header("TODO — active work (In Progress + Todo)", stamp, team, project)
+               + _render_todo(issues, scoped))
         _write(out_dir, "backlog.md",
-               _header("BACKLOG — deferred, not yet a forward initiative", stamp, team) + _render_backlog(issues))
+               _header("BACKLOG — deferred, not yet a forward initiative", stamp, team, project)
+               + _render_backlog(issues, scoped))
         _write(out_dir, "v2.md",
-               _header("V2 — forward initiatives (gated / milestone work)", stamp, team) + _render_v2(issues))
+               _header("V2 — forward initiatives (gated / milestone work)", stamp, team, project)
+               + _render_v2(issues, scoped))
         for gate in gates:
             _write(out_dir, "%s.md" % gate,
-                   _header("GATE — label: %s" % gate, stamp, team) + _render_gate(issues, gate))
+                   _header("GATE — label: %s" % gate, stamp, team, project)
+                       + _render_gate(issues, gate, scoped))
     finally:
         try:
             os.rmdir(lock)
         except OSError:
             pass
 
-    print("Wrote board snapshot (%d open issues) to %s/:" % (len(issues), out_dir))
+    what = "%d open issues in project %s" % (len(issues), project) if scoped \
+        else "%d open issues" % len(issues)
+    print("Wrote board snapshot (%s) to %s/:" % (what, out_dir))
     for bucket in ("todo", "backlog", "v2"):
         n = sum(1 for i in issues if i["bucket"] == bucket)
         print("  %-14s %d issues" % (bucket + ".md", n))
@@ -377,6 +467,8 @@ def _write(out_dir, name, text):
 
 # ── prune ─────────────────────────────────────────────────────────────────────
 PRUNE_FIELDS = "id identifier title completedAt canceledAt state { type }"
+# Scoped runs also fetch the Project, so each node is re-checked before a delete.
+PRUNE_FIELDS_SCOPED = PRUNE_FIELDS + " project { name }"
 
 
 def cmd_prune(args):
@@ -397,9 +489,23 @@ def cmd_prune(args):
     allow_delete = bool(_cfg(data, "board.prune.allow_delete", False))
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    print("Linear prune — team=%s  threshold=%dd  cutoff=%s" % (team, days, cutoff))
-
-    nodes = _paged_issues(key, team, {"in": ["completed", "canceled"]}, PRUNE_FIELDS)
+    project = _project_scope(args, data)
+    if project is None:
+        print("Linear prune — team=%s  threshold=%dd  cutoff=%s" % (team, days, cutoff))
+        nodes = _paged_issues(key, team, {"in": ["completed", "canceled"]}, PRUNE_FIELDS)
+    else:
+        # Scoped: prune may trash (allow_delete), so another Project's issue must
+        # never reach `matched`. Filter in the query AND re-check every node.
+        print("Linear prune — team=%s  project=%s  threshold=%dd  cutoff=%s"
+              % (team, project, days, cutoff))
+        nodes = _paged_issues(key, team, {"in": ["completed", "canceled"]},
+                              PRUNE_FIELDS_SCOPED, project)
+        nodes = [n for n in nodes if _in_scope(n, project)]
+        if not nodes:
+            err = _project_error(key, team, project)
+            if err:
+                sys.stderr.write("ERROR: %s\n" % err)
+                return 1
     matched = []
     for n in nodes:
         closed = n.get("completedAt") or n.get("canceledAt")
@@ -454,6 +560,7 @@ def cmd_prune(args):
 # convention everywhere else is the team NAME (tracker.team, as used by snapshot/
 # prune), so import resolves teams by name too. Names → ids (project, labels,
 # milestone) are resolved against the live board so you author with human names;
+# with tracker.project set, an item's `project` defaults to it and may not differ;
 # labels and milestones must already exist. Dry-run by default; --yes creates.
 IMPORT_RESOLVE = (
     "query($team: String!) {\n"
@@ -531,6 +638,11 @@ def cmd_import(args):
         return 1
     team_id = team_nodes[0]["id"]
     projects = {p["name"]: p for p in (meta.get("projects") or {}).get("nodes") or []}
+    scope = _project_scope(args, data)
+    if scope is not None and scope not in projects:
+        sys.stderr.write("ERROR: project %r not found on the board — check tracker.project / "
+                         "--project (the name is case-sensitive)\n" % scope)
+        return 1
     labels_by_name = {l["name"]: l["id"] for l in (meta.get("issueLabels") or {}).get("nodes") or []}
 
     # Resolve + validate EVERY row up front. Unresolved project/label/milestone
@@ -548,6 +660,15 @@ def cmd_import(args):
             errors.append("%s: missing required 'title'" % where)
             continue
         where = "%s (%s)" % (where, title)
+        if scope is not None:
+            # Scoped repo: an item with no project lands in this repo's Project;
+            # an item naming another Project is refused, never silently re-homed.
+            if not project:
+                project = scope
+            elif project != scope:
+                errors.append("%s: project %r is outside this repo's project %r "
+                              "(drop the field, or pass --all-projects)" % (where, project, scope))
+                continue
         if not project:
             errors.append("%s: missing required 'project'" % where)
             continue
@@ -592,7 +713,11 @@ def cmd_import(args):
             sys.stderr.write("  - %s\n" % e)
         return 1
 
-    print("linear-import — team=%s  file=%s  issues=%d" % (team, infile, len(planned)))
+    if scope is None:
+        print("linear-import — team=%s  file=%s  issues=%d" % (team, infile, len(planned)))
+    else:
+        print("linear-import — team=%s  project=%s  file=%s  issues=%d"
+              % (team, scope, infile, len(planned)))
     print("Mode: %s" % ("APPLY (will create issues)" if args.yes else "DRY-RUN (no changes)"))
     print()
 
@@ -627,6 +752,13 @@ def cmd_import(args):
     return 0 if fail == 0 else 1
 
 
+def _scope_flags(p):
+    p.add_argument("--project", metavar="NAME",
+                   help="override tracker.project: only this Linear Project's issues")
+    p.add_argument("--all-projects", action="store_true",
+                   help="ignore tracker.project and --project: the whole team, this run only")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="dw-board", description="Framework board tool (Linear).")
     sub = parser.add_subparsers(dest="cmd")
@@ -634,12 +766,14 @@ def main(argv):
     sp = sub.add_parser("snapshot", help="regenerate local board views from the tracker")
     sp.add_argument("--config", default="dev-workflow.yml", help="path to dev-workflow.yml")
     sp.add_argument("--team", help="override tracker.team")
+    _scope_flags(sp)
     sp.add_argument("--out", help="override board.views output dir")
     sp.set_defaults(func=cmd_snapshot)
 
     pp = sub.add_parser("prune", help="report (or, if opted in, trash) old Done/Canceled issues")
     pp.add_argument("--config", default="dev-workflow.yml", help="path to dev-workflow.yml")
     pp.add_argument("--team", help="override tracker.team")
+    _scope_flags(pp)
     pp.add_argument("--days", type=int, help="override board.prune.threshold_days")
     pp.add_argument("--yes", action="store_true", help="actually trash (only if allow_delete)")
     pp.set_defaults(func=cmd_prune)
@@ -648,6 +782,7 @@ def main(argv):
     ip.add_argument("file", nargs="?", help="JSON array of issues (default: <board.views>/import.json)")
     ip.add_argument("--config", default="dev-workflow.yml", help="path to dev-workflow.yml")
     ip.add_argument("--team", help="override tracker.team")
+    _scope_flags(ip)
     ip.add_argument("--yes", action="store_true", help="actually create the issues (default: dry-run)")
     ip.set_defaults(func=cmd_import)
 

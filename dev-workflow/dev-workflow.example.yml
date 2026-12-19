@@ -23,7 +23,8 @@ tracker:
                                   # inside a team shared across repos (multi-repo
                                   # product, or one personal team over many hobby
                                   # repos). Every read/create verb then filters to
-                                  # this Project. Keys stay team-scoped (all repos
+                                  # this Project, and so does the board tool
+                                  # (dw-board snapshot/prune/import). Keys stay team-scoped (all repos
                                   # share `ticket_prefix`); the Project distinguishes
                                   # the repo. Omit for a one-team-per-repo setup.
   # intake_project: Intake        # PARENT-ONLY (only meaningful when repos: is present).
@@ -71,6 +72,12 @@ deploy:
 # The generated board snapshot the standup skill reads. The framework board tool
 # (dw-board.py) reads team + gates + prune policy from here; the LINEAR_API_KEY it
 # needs comes from the ENVIRONMENT only (never put creds in this file).
+# dw-board also honours tracker.project. Unset: every command is team-wide. Set:
+# snapshot lists only that Project (the header says "team X, project Y" and the
+# project column is dropped), prune never reports or trashes another Project's
+# issue, and import defaults a missing `project` to it and refuses a different one.
+# A Project name that is not in the team is an error, not an empty board.
+# Per run: --project NAME overrides the key; --all-projects forces team-wide.
 board:
   snapshot: "scripts/linear-snapshot.sh"   # a command run verbatim by the standup skill. To use the
                                             # bundled board tool, DON'T hardcode the bare `dw-board` shim
