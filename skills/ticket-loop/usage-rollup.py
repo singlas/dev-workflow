@@ -238,9 +238,12 @@ def _tenant_alerts(name, recs, date, t):
     limits = [r for r in today if r.get("limit")]
     if limits:
         last = limits[-1]
-        reset = f" — {last['reset']}" if last.get("reset") else ""
+        # Old records can carry stray text after the hint, or the bare word
+        # "reset": keep only a short, clean hint.
+        hint = str(last.get("reset") or "").split("`")[0].split("\n")[0].strip()[:50]
+        reset = f" — {hint}" if len(hint.split()) > 1 else ""
         out.append(f"⚠️ {name}: {len(limits)} pass{'es' if len(limits) != 1 else ''} hit a "
-                   f"Claude {last.get('kind') or 'usage'} limit{reset} (healthy is 0)")
+                   f"Claude {last.get('kind') or 'usage'} limit{reset}")
     return out
 
 
