@@ -132,10 +132,93 @@ has_branch "$CLONEC" "agent/merged"  && fail "C: agent/merged (ancestry) should 
 has_branch "$CLONEC" "agent/squash"  || fail "C: squash branch deleted despite failing gh (must degrade to keep)"
 has_branch "$CLONEC" "agent/unmerged" || fail "C: agent/unmerged wrongly deleted"
 
+# ── Scenarios D-G: stale agent PRs (agent.stale_pr_days) ──
+# Stub gh serving four OPEN PRs and recording every mutation in $GH_LOG:
+#   #11 agent/unmerged  — idle since 2020, head = the local tip   → mark + delete local
+#   #12 agent/fresh     — updated just now                          → untouched
+#   #13 agent/ahead     — labeled stale, but local tip != PR head   → local kept
+#   #14 feature-x       — idle since 2020, NOT an agent PR          → untouched
+mk_gh_stale() {  # $1 bin dir, $2 clone
+  mkdir -p "$1"
+  local old_oid; old_oid="$(git -C "$2" rev-parse refs/heads/agent/unmerged)"
+  cat > "$1/gh" <<EOF
+#!/bin/bash
+case "\$1 \$2" in
+  "pr list")
+    case " \$* " in
+      *" --state merged "*) echo '[]' ;;
+      *) NOW="\$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+         cat <<JSON
+[{"number":11,"title":"old work","headRefName":"agent/unmerged","headRefOid":"$old_oid","updatedAt":"2020-01-01T00:00:00Z","labels":[]},
+ {"number":12,"title":"fresh work","headRefName":"agent/fresh","headRefOid":"x","updatedAt":"\$NOW","labels":[]},
+ {"number":13,"title":"ahead","headRefName":"agent/ahead","headRefOid":"0000000000000000000000000000000000000000","updatedAt":"2020-01-01T00:00:00Z","labels":[{"name":"stale"}]},
+ {"number":14,"title":"human work","headRefName":"feature-x","headRefOid":"y","updatedAt":"2020-01-01T00:00:00Z","labels":[]}]
+JSON
+      ;;
+    esac ;;
+  "label create"|"pr edit"|"pr comment") echo "\$1 \$2 \$3" >> "\$GH_LOG" ;;
+  *) exit 3 ;;
+esac
+EOF
+  chmod +x "$1/gh"
+}
+stale_fixture() {  # $1 dir, $2 stale_pr_days line ("" = key absent)
+  build_fixture "$1"
+  ( cd "$1/clone"
+    for _b in agent/fresh agent/ahead; do          # real unmerged commits, so step 3 keeps them
+      git_q checkout -q -b "$_b" dev
+      echo "$_b" > "$(basename "$_b").txt"; git_q add "$(basename "$_b").txt"; git_q commit -q -m "$_b work"
+    done
+    git_q checkout -q dev )
+  printf 'repo:\n  base_branch: dev\n  prod_branch: main\n%b' "$2" > "$1/clone/dev-workflow.yml"
+  mk_gh_stale "$1/bin" "$1/clone"
+  : > "$1/gh.log"
+}
+run_stale() {  # $1 dir, extra env via the caller's environment
+  PATH="$1/bin:$PATH" GH_LOG="$1/gh.log" DW_ROOT="$HERE/../../dev-workflow" DW_PYTHON=python3 \
+    bash "$SWEEP" "$1/clone" > "$1/sweep.log" 2>&1 || fail "stale sweep in $1 exited nonzero"
+}
+
+# D: the rule is on → the idle agent PR is marked once and its pushed local copy goes.
+D="$TMP/D"; stale_fixture "$D" 'agent:\n  stale_pr_days: 14\n'; run_stale "$D"
+grep -qx "pr edit 11" "$D/gh.log"     || fail "D: idle agent PR #11 not labeled"
+grep -qx "pr comment 11" "$D/gh.log"  || fail "D: idle agent PR #11 got no comment"
+grep -q " 12$" "$D/gh.log"            && fail "D: fresh PR #12 was touched"
+grep -q " 13$" "$D/gh.log"            && fail "D: already-stale PR #13 was labeled or commented again"
+grep -q " 14$" "$D/gh.log"            && fail "D: non-agent PR #14 was touched"
+has_branch "$D/clone" "agent/unmerged" && fail "D: local copy of stale PR #11 not deleted"
+has_branch "$D/clone" "agent/fresh"    || fail "D: local branch of fresh PR wrongly deleted"
+has_branch "$D/clone" "agent/ahead"    || fail "D: local branch differing from the PR head was deleted (unpushed work lost)"
+has_branch "$D/clone" "feature-x"      || fail "D: non-loop branch wrongly deleted"
+
+# E: key absent → the 14-day default applies, same result as D.
+E="$TMP/E"; stale_fixture "$E" ''; run_stale "$E"
+grep -qx "pr edit 11" "$E/gh.log"      || fail "E: default limit not applied when agent.stale_pr_days is absent"
+grep -q "limit 14d" "$E/sweep.log"     || fail "E: default is not 14 days"
+has_branch "$E/clone" "agent/unmerged" && fail "E: local copy kept although the default limit was passed"
+grep -q " 12$" "$E/gh.log"             && fail "E: fresh PR #12 was touched"
+
+# H: stale_pr_days: 0 → the rule is off; nothing is labeled, nothing extra deleted.
+H="$TMP/H"; stale_fixture "$H" 'agent:\n  stale_pr_days: 0\n'; run_stale "$H"
+[ -s "$H/gh.log" ]                     && fail "H: PRs touched although agent.stale_pr_days is 0"
+has_branch "$H/clone" "agent/unmerged" || fail "H: branch deleted although the rule is off"
+
+# F: dry-run → reports, changes nothing.
+F="$TMP/F"; stale_fixture "$F" 'agent:\n  stale_pr_days: 14\n'; SWEEP_DRYRUN=1 run_stale "$F"
+[ -s "$F/gh.log" ]                     && fail "F: dry-run mutated a PR"
+has_branch "$F/clone" "agent/unmerged" || fail "F: dry-run deleted a local branch"
+grep -q "would mark PR #11" "$F/sweep.log" || fail "F: dry-run did not report what it would mark"
+
+# G: a limit the idle PR has not reached yet (20000 days) → untouched.
+G="$TMP/G"; stale_fixture "$G" 'agent:\n  stale_pr_days: 20000\n'; run_stale "$G"
+grep -q " 11$" "$G/gh.log"             && fail "G: PR #11 marked before the limit"
+has_branch "$G/clone" "agent/unmerged" || fail "G: branch deleted before the limit"
+
 if [ "$FAILED" = 0 ]; then
-  echo "PASS — sweep A (ancestry+squash+worktrees+orphan), B (NO_SWEEP no-op), C (gh-fail degrade)"
+  echo "PASS — sweep A (ancestry+squash+worktrees+orphan), B (NO_SWEEP no-op), C (gh-fail degrade), D-H (stale agent PRs)"
 else
   echo "--- A.log ---"; cat "$TMP/A.log"
   echo "--- C.log ---"; cat "$TMP/C.log"
+  for _d in D E F G H; do echo "--- $_d sweep.log ---"; cat "$TMP/$_d/sweep.log" 2>/dev/null; echo "--- $_d gh.log ---"; cat "$TMP/$_d/gh.log" 2>/dev/null; done
   exit 1
 fi

@@ -152,6 +152,13 @@ build:
 #   manager: true               # OPTIONAL: manager/parent mode — the runner does NOT
 #                               # git-reset the work tree (a parent checkout holds child
 #                               # clones + docs + PM state). Roster `manager:` overrides this.
+#   stale_pr_days: 14           # OPTIONAL, DEFAULT 14: an open agent PR with no activity for this many
+#                               # days gets the `stale` label and one comment, and the
+#                               # agent deletes its local copy of the branch (only when
+#                               # GitHub holds the same commit). The agent then stops
+#                               # watching the PR. The PR and its GitHub branch are never
+#                               # closed or deleted. Remove the label to bring it back.
+#                               # Set 0 to keep every agent PR watched forever.
 
 # Parent-orchestration child map — one product, many repos under one Linear team +
 # one Telegram group (see docs/superpowers/specs/2026-07-13-parent-orchestration-*).

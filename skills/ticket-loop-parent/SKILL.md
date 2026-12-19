@@ -494,7 +494,10 @@ tickets, sweep **this pass's child only** (run the sweep from its clone so
 Agent PRs are identified exactly as the single-repo loop does: **head branch
 `agent/*` OR title ending ` [agent]`** (either marker — a child's own frozen
 `/ticket-loop` opens `agent/<key>` branches too, and those must be swept).
-The three checks are the single-repo loop's step 2, in its order:
+The three checks are the single-repo loop's step 2, in its order. A PR carrying
+the `stale` label (set by the pre-pass sweep, `agent.stale_pr_days` in the
+child's config) is skipped in **b** and **c**, exactly as the single-repo loop's
+"Stale PRs are not yours to babysit" rule says; **a** still applies to it:
 
 - **a. Merged → close the ticket**: for each merged agent PR whose ticket
   isn't already **done**/canceled: `move` to **done**, `comment`

@@ -87,6 +87,7 @@ COPY skills/ticket-loop/cron-run.sh \
      skills/ticket-loop/orchestrator/telegram-ingress.py \
      skills/ticket-loop/run-pass.sh \
      skills/ticket-loop/loop-lock.sh \
+     skills/ticket-loop/sweep-worktrees.sh \
      skills/ticket-loop/telegram.py \
      skills/ticket-loop/usage-parse.py \
      skills/ticket-loop/usage-rollup.py \
