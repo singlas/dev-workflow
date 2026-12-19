@@ -100,6 +100,46 @@ class TestRepoDirs(unittest.TestCase):
         self.assertEqual(got, [("", "."), ("pt-api", "pt-api"), ("web/pt-web", "web/pt-web")])
 
 
+class TestChecksFallback(unittest.TestCase):
+    """A token that cannot read checks must not make the fingerprint impossible."""
+
+    class _Res:
+        def __init__(self, rc, out="", err=""):
+            self.returncode, self.stdout, self.stderr = rc, out, err
+
+    def run_with(self, results):
+        calls = []
+
+        def fake(directory, fields):
+            calls.append(fields)
+            return results[len(calls) - 1]
+
+        orig = wf._gh_pr_list
+        wf._gh_pr_list = fake
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                return wf.open_prs(Path(tmp)), calls
+        finally:
+            wf._gh_pr_list = orig
+
+    def test_retries_without_checks_when_refused(self):
+        prs, calls = self.run_with([
+            self._Res(1, err="GraphQL: Resource not accessible by personal access token"),
+            self._Res(0, out='[{"number": 7, "headRefName": "agent/x-1"}]')])
+        self.assertEqual(calls, [wf.PR_FIELDS, wf.PR_FIELDS_NO_CHECKS])
+        self.assertEqual(prs[0]["number"], 7)
+        self.assertEqual(len(wf.pr_facts("", prs)), 1)      # facts build without checks
+
+    def test_no_retry_when_first_query_works(self):
+        _, calls = self.run_with([self._Res(0, out="[]")])
+        self.assertEqual(calls, [wf.PR_FIELDS])
+
+    def test_both_failing_exits_nonzero(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.run_with([self._Res(1, err="no auth"), self._Res(1, err="no auth")])
+        self.assertNotEqual(cm.exception.code, 0)
+
+
 class TestFailsClosedOnMissingInputs(unittest.TestCase):
     def test_missing_repo_dir_exits_nonzero(self):
         with self.assertRaises(SystemExit) as cm:
